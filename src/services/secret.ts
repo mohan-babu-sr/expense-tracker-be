@@ -1,4 +1,5 @@
 import bcrypt from 'bcryptjs';
+import { createHash, timingSafeEqual } from 'node:crypto';
 
 /**
  * Hashing for PINs and the admin password (design §8.1, NFR4).
@@ -16,3 +17,14 @@ export const compareSecret = (plain: string, hash: string): Promise<boolean> => 
  * "wrong PIN" — response time then doesn't reveal which accounts exist.
  */
 export const DUMMY_HASH = bcrypt.hashSync('not-a-real-pin', COST);
+
+/**
+ * Constant-time check of a shared key sent in a header (R28 cron key, R29 backup key). Hashing both sides first
+ * makes them the same length, which `timingSafeEqual` requires, without leaking the real key's length.
+ */
+export function keyMatches(given: unknown, expected: string | undefined): boolean {
+  if (typeof given !== 'string' || !expected) return false;
+  const a = createHash('sha256').update(given).digest();
+  const b = createHash('sha256').update(expected).digest();
+  return timingSafeEqual(a, b);
+}

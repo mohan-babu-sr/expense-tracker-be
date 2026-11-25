@@ -1,0 +1,104 @@
+/**
+ * Loads a full backup (R29 AC7, design §17.2) — the `.json.gz` the Google Apps Script saves to Drive — into a NEW
+ * database on the same Atlas cluster.
+ *
+ *   npm run db:restore -- --file ./expense-tracker-backup-2026-12-01.json.gz --to expense_tracker_restore_20261201
+ *
+ * Safety: the target must end in `_restore_YYYYMMDD` and must not exist yet, so the live database can never be
+ * written by this script (same idea as `db:copy`). To go live with it, point MONGODB_DB_NAME at it (README).
+ *
+ * Backups have no PIN hashes (R29 AC2). Restored users get a random, unusable hash so sign-in fails normally
+ * ("wrong PIN") until the admin resets each member's PIN; their lock counters / session versions start fresh.
+ */
+import { randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { gunzipSync } from 'node:zlib';
+import mongoose from 'mongoose';
+import { DB_NAME_PATTERN, env } from '../config/env';
+// Importing the models registers them, so their indexes (unique, TTL…) can be built on the new database.
+import '../models/budget.model';
+import '../models/category.model';
+import '../models/expense.model';
+import '../models/extra-income.model';
+import '../models/group.model';
+import '../models/regular-entry.model';
+import '../models/regular-item.model';
+import '../models/salary.model';
+import '../models/upcoming.model';
+import { User } from '../models/user.model';
+import '../models/withdrawal.model';
+import { BACKUP_FORMAT, type BackupFile } from '../services/backup';
+import { hashSecret } from '../services/secret';
+
+const BATCH_SIZE = 1000;
+const RESTORE_TARGET = /_restore_\d{8}$/;
+
+function readArg(name: string): string {
+  const i = process.argv.indexOf(`--${name}`);
+  const value = i >= 0 ? process.argv[i + 1] : undefined;
+  if (!value || value.startsWith('--')) throw new Error(`Missing --${name} <value>`);
+  return value;
+}
+
+function readBackup(file: string): BackupFile {
+  const text = gunzipSync(readFileSync(file)).toString('utf8');
+  const data = mongoose.mongo.BSON.EJSON.parse(text, { relaxed: true }) as BackupFile;
+  if (data?.format !== BACKUP_FORMAT || typeof data.collections !== 'object') {
+    throw new Error(`"${file}" is not an Expense Tracker backup`);
+  }
+  if (data.version !== 1) throw new Error(`Unsupported backup version ${String(data.version)}`);
+  return data;
+}
+
+async function main(): Promise<void> {
+  const file = readArg('file');
+  const toName = readArg('to');
+  if (!DB_NAME_PATTERN.test(toName)) throw new Error(`Invalid database name "${toName}"`);
+  if (!RESTORE_TARGET.test(toName)) {
+    throw new Error(`Refusing target "${toName}": it must end in _restore_YYYYMMDD (protects the live DB)`);
+  }
+
+  const backup = readBackup(file);
+  console.log(`Backup from ${backup.createdAt}: ${Object.keys(backup.collections).length} collections`);
+
+  // autoCreate/autoIndex off: otherwise Mongoose creates every model's collection on connect, and the
+  // "must not exist yet" check below would always fail (found in T104).
+  await mongoose.connect(env.MONGODB_URI, {
+    dbName: toName,
+    serverSelectionTimeoutMS: 10_000,
+    autoCreate: false,
+    autoIndex: false,
+  });
+  const db = mongoose.connection.db;
+  if (!db) throw new Error('Database not connected');
+  const existing = await db.listCollections({}, { nameOnly: true }).toArray();
+  if (existing.length > 0) throw new Error(`Database "${toName}" already exists — pick another date suffix`);
+
+  // Indexes first (unique constraints apply while inserting; the TTL index keeps purging deleted expenses).
+  for (const name of mongoose.modelNames()) await mongoose.model(name).createIndexes();
+
+  const unusablePin = await hashSecret(randomBytes(32).toString('hex'));
+  const userCollection = User.collection.collectionName;
+  let ok = true;
+  for (const [name, docs] of Object.entries(backup.collections)) {
+    const rows = (docs as Record<string, unknown>[]).map((d) =>
+      name === userCollection ? { ...d, pinHash: unusablePin, failedAttempts: 0, lockedUntil: null, tokenVersion: 0 } : d,
+    );
+    const collection = db.collection(name);
+    for (let i = 0; i < rows.length; i += BATCH_SIZE) await collection.insertMany(rows.slice(i, i + BATCH_SIZE));
+    if (rows.length === 0) await db.createCollection(name).catch(() => undefined); // keep empty collections too
+    const count = await collection.countDocuments();
+    const match = count === rows.length;
+    ok &&= match;
+    console.log(`  ${match ? '✔' : '✖'} ${name}: ${count}/${rows.length} documents`);
+  }
+  if (!ok) throw new Error('Some collections did not restore completely');
+  console.log(`Done. Next (only if going live with it): README → "Restoring from a backup".`);
+}
+
+main()
+  .catch((err: unknown) => {
+    console.error('❌', err instanceof Error ? err.message : err);
+    process.exitCode = 1;
+  })
+  .finally(() => mongoose.disconnect());

@@ -3,6 +3,7 @@ import mongoose from 'mongoose';
 import { requireAuth, requireMember } from '../middleware/auth';
 import { adminRouter } from './admin.routes';
 import { authRouter, meRouter } from './auth.routes';
+import { backupRouter } from './backup.routes';
 import { groupRouter } from './group.routes';
 import { budgetRouter } from './budget.routes';
 import { categoryRouter } from './category.routes';
@@ -27,6 +28,7 @@ apiRouter.get('/health', (_req, res) => {
 apiRouter.use('/auth', authRouter);
 apiRouter.use('/me', meRouter);
 apiRouter.use('/webauthn', webauthnRouter); // passkeys (R26) — own guards inside
+apiRouter.use('/backup', backupRouter); // monthly Google Drive backup (R29) — backup key, no session
 apiRouter.use('/push', pushRouter); // notifications (R28) — public key + cron-protected daily run
 apiRouter.use('/admin', adminRouter); // own guards inside (admin only, password change first)
 
