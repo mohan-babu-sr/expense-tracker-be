@@ -60,6 +60,15 @@ const envSchema = z.object({
     .refine((v) => v.startsWith('https://') || v.startsWith('mailto:'), 'VAPID_SUBJECT must be an https:// or mailto: URL')
     .default('https://expense-tracker-claude-fe.vercel.app'),
   PUSH_CRON_KEY: z.string().trim().min(32, 'PUSH_CRON_KEY must be at least 32 characters').optional(),
+  /**
+   * R29 (design §17.2): the Google Apps Script sends it as `X-Backup-Key` to GET /api/backup/*. Read access to ALL
+   * groups → a secret (NFR4), separate from PUSH_CRON_KEY. Optional: unset or empty → the backup endpoints answer 404
+   * (an empty value left on Render must not stop the server).
+   */
+  BACKUP_KEY: z.preprocess(
+    (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
+    z.string().trim().min(32, 'BACKUP_KEY must be at least 32 characters').optional(),
+  ),
   /** Tests only: record notifications instead of sending them (design §16.8). */
   PUSH_DRY_RUN: z
     .enum(['0', '1', 'true', 'false'])

@@ -5,14 +5,34 @@ import { EXPENSE_POPULATE, Expense } from '../models/expense.model';
 import { getBudgetStatuses } from '../services/budget-status';
 import { getComingUp } from '../services/coming-up';
 import { salarySection } from '../services/plan';
-import { addMonths, currentMonth, daysInMonth, monthRange, todayIso } from '../services/date-utils';
-import type { DashboardQuery } from '../validators/dashboard.schema';
+import { addDays, addMonths, currentMonth, daysInMonth, monthRange, todayIso } from '../services/date-utils';
+import type { DashboardQuery, RecapQuery } from '../validators/dashboard.schema';
+import { env } from '../config/env';
+import { HttpError } from '../middleware/error-handler';
+import { monthRecap, recapMonthFor } from '../services/month-recap';
+
+/**
+ * GET /api/dashboard/recap — last month's recap while today is the 1st–7th (R32 AC2, design §18.7);
+ * 204 after the 7th or when that month had no expenses. `?date=` is for test servers only.
+ */
+export async function getRecap(req: Request, res: Response): Promise<void> {
+  const { date } = req.query as RecapQuery;
+  if (date && !env.PUSH_DRY_RUN) throw new HttpError(400, '`date` is only allowed on a test server');
+  const month = recapMonthFor(date ?? todayIso());
+  const recap = month ? await monthRecap(groupIdOf(req), month) : null;
+  if (!recap) {
+    res.status(204).end();
+    return;
+  }
+  res.json(recap);
+}
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
 interface FacetResult {
   byMonth: { _id: string; amount: number; count: number }[];
   byCategory: { amount: number; category: Record<string, unknown> | null }[];
+  prevSoFar: { amount: number }[];
 }
 
 /**
@@ -28,6 +48,15 @@ export async function getDashboard(req: Request, res: Response): Promise<void> {
   const firstMonth = addMonths(month, -5);
   const { start: windowStart } = monthRange(firstMonth);
   const { start: monthStart, end: monthEnd } = monthRange(month);
+
+  // R7 AC1 v10 (design §18.2): the current month so far is compared with the SAME days of last month
+  // (1st … today's day, capped at last month's length) — not with all of last month, which made every
+  // month look like a big drop until its last day. Finished months: full month vs full month.
+  const today = todayIso();
+  const prevMonth = addMonths(month, -1);
+  const compareDays = month === today.slice(0, 7) ? Math.min(Number(today.slice(8, 10)), daysInMonth(prevMonth)) : null;
+  const { start: prevStart } = monthRange(prevMonth);
+  const prevSoFarEnd = compareDays === null ? prevStart : addDays(prevStart, compareDays); // exclusive
 
   const [[facets], recent, budgets, comingUp, salaries] = await Promise.all([
     Expense.aggregate<FacetResult>([
@@ -50,6 +79,11 @@ export async function getDashboard(req: Request, res: Response): Promise<void> {
             { $lookup: { from: 'categories', localField: '_id', foreignField: '_id', as: 'category' } },
             { $project: { _id: 0, amount: 1, category: { $first: '$category' } } },
           ],
+          // Last month's 1st … compareDays (empty range for a finished month → no rows).
+          prevSoFar: [
+            { $match: { date: { $gte: prevStart, $lt: prevSoFarEnd } } },
+            { $group: { _id: null, amount: { $sum: '$amount' } } },
+          ],
         },
       },
     ]),
@@ -70,11 +104,12 @@ export async function getDashboard(req: Request, res: Response): Promise<void> {
   const count = monthTotals.get(month)?.count ?? 0;
 
   // The previous month is always inside the 6-month window, so no extra query is needed.
-  const prevTotal = monthTotals.get(addMonths(month, -1))?.amount ?? 0;
-  const changeVsPrevPct = prevTotal > 0 ? Math.round(((totalSpent - prevTotal) / prevTotal) * 1000) / 10 : null;
+  const prevCompared =
+    compareDays === null ? (monthTotals.get(prevMonth)?.amount ?? 0) : (facets.prevSoFar[0]?.amount ?? 0);
+  const changeVsPrevPct =
+    prevCompared > 0 ? Math.round(((totalSpent - prevCompared) / prevCompared) * 1000) / 10 : null;
 
   // Average per day: days elapsed so far for the current month, full month otherwise.
-  const today = todayIso();
   const days = month === today.slice(0, 7) ? Number(today.slice(8, 10)) : daysInMonth(month);
   const avgPerDay = round2(totalSpent / days);
 
@@ -102,6 +137,7 @@ export async function getDashboard(req: Request, res: Response): Promise<void> {
     avgPerDay,
     topCategory: byCategory[0] ?? null,
     changeVsPrevPct,
+    compareTo: { month: prevMonth, toDay: compareDays }, // R7 AC1 v10: toDay null = the whole month
     byCategory,
     last6Months,
     recent,

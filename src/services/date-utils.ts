@@ -25,17 +25,31 @@ export function toIsoDate(date: Date): string {
   return date.toISOString().slice(0, 10);
 }
 
+/** The app's time zone (NFR7). India-only app (INR), so a constant rather than an env variable. */
+export const APP_TIME_ZONE = 'Asia/Kolkata';
+
 /**
- * Today's calendar date in the **server's local timezone** (the user's laptop, IST).
- * Used for "date cannot be in the future" — using UTC here would reject today's
- * expenses between 00:00 and 05:30 IST.
+ * `en-CA` formats a date as `YYYY-MM-DD`, exactly our API format. Created once: building an
+ * Intl formatter is far slower than using one.
  */
-export function todayIso(): string {
-  const now = new Date();
-  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+const isoDateInAppZone = new Intl.DateTimeFormat('en-CA', {
+  timeZone: APP_TIME_ZONE,
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
+/**
+ * Today's calendar date in **India time**, whatever the host's time zone (NFR7, design §18.1).
+ * Used for "date cannot be in the future", the current month, reminders… With UTC, today's expenses
+ * between 00:00 and 05:30 IST would be "in the future". Before v10 this used the host's local time and
+ * relied on Render's `TZ=Asia/Kolkata`.
+ */
+export function todayIso(now: Date = new Date()): string {
+  return isoDateInAppZone.format(now);
 }
 
-/** Current month as `YYYY-MM` (server local time). */
+/** Current month as `YYYY-MM` (India time). */
 export function currentMonth(): string {
   return todayIso().slice(0, 7);
 }

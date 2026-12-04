@@ -10,6 +10,7 @@ import { toCsv } from '../services/csv';
 import { parseIsoDate, toIsoDate, todayIso } from '../services/date-utils';
 import { buildExpenseFilter, escapeRegex } from '../services/filter-builder';
 import { budgetAlertsAfterResponse } from '../services/budget-alerts';
+import { assertNotDuplicate } from '../services/duplicates';
 import { assertSalaryEntered } from '../services/plan';
 import type { ExpenseBody, ExpenseFilter, ExpenseListQuery, MerchantQuery } from '../validators/expense.schema';
 
@@ -159,8 +160,10 @@ export async function getExpense(req: Request, res: Response): Promise<void> {
 
 /** POST /api/expenses → 201 (R1). */
 export async function createExpense(req: Request, res: Response): Promise<void> {
-  const fields = await toExpenseFields(req, req.body as ExpenseBody);
+  const body = req.body as ExpenseBody;
+  const fields = await toExpenseFields(req, body);
   await assertSalaryEntered(fields.groupId, fields.userId, fields.date); // R17 AC3: salary first
+  if (!body.allowDuplicate) await assertNotDuplicate(fields); // R30: "Add anyway" sends allowDuplicate
   const expense = await Expense.create(fields);
   await expense.populate(EXPENSE_POPULATE);
   budgetAlertsAfterResponse(res, fields.groupId, toIsoDate(fields.date).slice(0, 7)); // R28 AC4

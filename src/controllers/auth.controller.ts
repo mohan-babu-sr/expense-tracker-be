@@ -26,7 +26,8 @@ type Me =
   | {
       kind: 'user';
       user: ReturnType<UserDoc['toJSON']>;
-      group: { id: string; name: string; code: string } | null;
+      /** planStartMonth (v10, R31): where savings start — the closed-month confirm needs it. */
+      group: { id: string; name: string; code: string; planStartMonth: string | null } | null;
       status: string;
       /** Registered fingerprint / Face ID devices (R26 AC6, R27 AC1). */
       passkeyCount: number;
@@ -37,7 +38,7 @@ export async function userMe(user: UserDoc, group: GroupDoc | null): Promise<Me>
   return {
     kind: 'user',
     user: user.toJSON(), // toJSON removes pinHash & lockout fields (user.model.ts)
-    group: group && { id: group.id as string, name: group.name, code: group.code },
+    group: group && { id: group.id as string, name: group.name, code: group.code, planStartMonth: group.planStartMonth ?? null },
     status: user.status,
     passkeyCount: await Passkey.countDocuments({ userId: user._id }),
   };

@@ -26,6 +26,8 @@ export interface NotifyPrefs {
   upcoming: boolean;
   daysBefore: NotifyDaysBefore;
   budget: boolean;
+  /** Month recap on the 1st (R32 AC3, v10). Mongoose default → on for existing users. */
+  recap: boolean;
 }
 
 /** A person who signs in with mobile + PIN — design §8.2 (R13). One group per user. */
@@ -61,6 +63,7 @@ const userSchema = new Schema<IUser>(
       upcoming: { type: Boolean, default: true },
       daysBefore: { type: Number, enum: NOTIFY_DAYS_BEFORE, default: 3 },
       budget: { type: Boolean, default: true },
+      recap: { type: Boolean, default: true }, // R32 (v10): month recap
     },
   },
   {

@@ -1,11 +1,12 @@
-import { createHash, timingSafeEqual } from 'node:crypto';
 import type { Request, Response } from 'express';
 import { env } from '../config/env';
 import { runDaily } from '../services/upcoming-reminders';
+import { runMonthRecap } from '../services/month-recap';
 import { HttpError } from '../middleware/error-handler';
 import { MAX_PUSH_SUBSCRIPTIONS_PER_USER, PushSubscription } from '../models/push-subscription.model';
 import { User } from '../models/user.model';
 import { sendToEndpoint } from '../services/push';
+import { keyMatches } from '../services/secret';
 import type { DailyQuery, EndpointBody, NotifyBody, SubscribeBody } from '../validators/push.schema';
 
 /** Notifications — design §16.3 (R28). */
@@ -74,14 +75,6 @@ export async function testPush(req: Request, res: Response): Promise<void> {
   res.status(204).end();
 }
 
-/** Constant-time comparison of the cron key (hashing first makes both sides the same length). */
-function cronKeyMatches(given: unknown): boolean {
-  if (typeof given !== 'string' || !env.PUSH_CRON_KEY) return false;
-  const a = createHash('sha256').update(given).digest();
-  const b = createHash('sha256').update(env.PUSH_CRON_KEY).digest();
-  return timingSafeEqual(a, b);
-}
-
 /**
  * POST /api/push/daily — the daily Upcoming reminders (R28 AC3), called by cron-job.org at 09:00 IST with the
  * `X-Cron-Key` header. `?dryRun=1` sends and records nothing and returns what would be sent (tests).
@@ -89,15 +82,20 @@ function cronKeyMatches(given: unknown): boolean {
  */
 export async function daily(req: Request, res: Response): Promise<void> {
   if (!env.PUSH_ENABLED || !env.PUSH_CRON_KEY) throw pushDisabled();
-  if (!cronKeyMatches(req.get('x-cron-key'))) throw new HttpError(401, 'Wrong or missing cron key');
+  if (!keyMatches(req.get('x-cron-key'), env.PUSH_CRON_KEY)) throw new HttpError(401, 'Wrong or missing cron key');
   const { dryRun, date } = req.query as unknown as DailyQuery;
   if (date && !env.PUSH_DRY_RUN) throw new HttpError(400, '`date` is only allowed on a test server');
-  res.json(await runDaily({ dryRun, date }));
+  const reminders = await runDaily({ dryRun, date });
+  // R32 (v10): the month recap rides on the same daily job — days 1–7 only, once per member per month.
+  const recap = await runMonthRecap({ dryRun, date });
+  res.json({ ...reminders, recap });
 }
 
-/** PUT /api/me/notify — what I want notifications about, for all my devices (R28 AC2). */
+/** PUT /api/me/notify — what I want notifications about, for all my devices (R28 AC2, R32). */
 export async function updateNotify(req: Request, res: Response): Promise<void> {
-  const notify = req.body as NotifyBody;
-  await User.updateOne({ _id: req.user!._id }, { $set: { notify } });
-  res.json(notify);
+  const body = req.body as NotifyBody;
+  // Field by field: an older app version without `recap` must not reset it.
+  const set = Object.fromEntries(Object.entries(body).map(([k, v]) => [`notify.${k}`, v]));
+  const updated = await User.findByIdAndUpdate(req.user!._id, { $set: set }, { new: true });
+  res.json(updated!.notify);
 }

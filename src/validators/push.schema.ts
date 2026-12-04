@@ -36,11 +36,13 @@ export type SubscribeBody = z.infer<typeof subscribeSchema>;
 export const endpointBodySchema = z.strictObject({ endpoint: endpointSchema });
 export type EndpointBody = z.infer<typeof endpointBodySchema>;
 
-/** PUT /me/notify (R28 AC2) — all three fields every time (the dialog sends the whole form). */
+/** PUT /me/notify (R28 AC2, R32) — the dialog sends the whole form. */
 export const notifySchema = z.strictObject({
   upcoming: z.boolean(),
   daysBefore: z.union(NOTIFY_DAYS_BEFORE.map((d) => z.literal(d))),
   budget: z.boolean(),
+  // R32 (v10). Optional: an installed app that hasn't updated yet sends only the three fields above.
+  recap: z.boolean().optional(),
 });
 export type NotifyBody = z.infer<typeof notifySchema>;
 

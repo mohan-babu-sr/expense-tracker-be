@@ -24,6 +24,8 @@ export const expenseBodySchema = z.object({
   // R13 AC9: the member who spent it. Missing / null / '' → the signed-in user (decided in the controller,
   // which also checks the id is an active member of the same group).
   userId: z.preprocess((v) => (v === '' || v === null ? undefined : v), objectIdSchema.optional()),
+  // R30: true = "Add anyway" after the possible-duplicate warning. POST only (PUT ignores it); never stored.
+  allowDuplicate: z.boolean().optional(),
 });
 export type ExpenseBody = z.infer<typeof expenseBodySchema>;
 
