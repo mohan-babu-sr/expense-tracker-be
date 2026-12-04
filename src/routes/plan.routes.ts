@@ -10,8 +10,10 @@ import {
   createExtraIncome,
   createWithdrawal,
   deleteExtraIncome,
+  deleteSavingsGoal,
   deleteWithdrawal,
   getSavingsSummary,
+  putSavingsGoal,
 } from '../controllers/savings.controller';
 import { asyncHandler } from '../middleware/async-handler';
 import { validate } from '../middleware/validate';
@@ -21,6 +23,7 @@ import {
   regularEntryBodySchema,
   regularItemBodySchema,
   salaryBodySchema,
+  savingsGoalBodySchema,
   withdrawalBodySchema,
 } from '../validators/plan.schema';
 
@@ -52,3 +55,5 @@ savingsRouter.post('/withdrawals', validate(withdrawalBodySchema), asyncHandler(
 savingsRouter.delete('/withdrawals/:id', asyncHandler(deleteWithdrawal));
 savingsRouter.post('/extra-income', validate(extraIncomeBodySchema), asyncHandler(createExtraIncome));
 savingsRouter.delete('/extra-income/:id', asyncHandler(deleteExtraIncome));
+savingsRouter.put('/goal', validate(savingsGoalBodySchema), asyncHandler(putSavingsGoal)); // R37
+savingsRouter.delete('/goal', asyncHandler(deleteSavingsGoal));

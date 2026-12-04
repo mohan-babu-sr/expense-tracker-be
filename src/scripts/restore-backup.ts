@@ -24,6 +24,7 @@ import '../models/group.model';
 import '../models/regular-entry.model';
 import '../models/regular-item.model';
 import '../models/salary.model';
+import '../models/savings-goal.model';
 import '../models/upcoming.model';
 import { User } from '../models/user.model';
 import '../models/withdrawal.model';

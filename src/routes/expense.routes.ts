@@ -4,6 +4,7 @@ import {
   deleteExpense,
   exportExpenses,
   getExpense,
+  getHints,
   listExpenses,
   listMerchants,
   restoreExpense,
@@ -15,6 +16,7 @@ import {
   expenseBodySchema,
   expenseFilterSchema,
   expenseListQuerySchema,
+  hintsQuerySchema,
   merchantQuerySchema,
 } from '../validators/expense.schema';
 
@@ -25,6 +27,7 @@ expenseRouter.post('/', validate(expenseBodySchema), asyncHandler(createExpense)
 
 // Must be registered BEFORE '/:id' — otherwise Express matches "merchants" / "export" as an id.
 expenseRouter.get('/merchants', validate(merchantQuerySchema, 'query'), asyncHandler(listMerchants));
+expenseRouter.get('/hints', validate(hintsQuerySchema, 'query'), asyncHandler(getHints));
 expenseRouter.get('/export', validate(expenseFilterSchema, 'query'), asyncHandler(exportExpenses));
 
 expenseRouter.get('/:id', asyncHandler(getExpense));

@@ -1,22 +1,78 @@
 import type { Request, Response } from 'express';
-import { isValidObjectId } from 'mongoose';
+import { type Types, isValidObjectId } from 'mongoose';
 import { groupIdOf } from '../middleware/auth';
 import { HttpError } from '../middleware/error-handler';
 import { ExtraIncome } from '../models/extra-income.model';
+import { SavingsGoal } from '../models/savings-goal.model';
+import type { UserDoc } from '../models/user.model';
 import { Withdrawal } from '../models/withdrawal.model';
-import { parseIsoDate } from '../services/date-utils';
+import { currentMonth, parseIsoDate } from '../services/date-utils';
 import { monthLabel, planStartOf } from '../services/plan';
 import { getSavings } from '../services/savings';
-import type { ExtraIncomeBody, WithdrawalBody } from '../validators/plan.schema';
+import type { ExtraIncomeBody, SavingsGoalBody, WithdrawalBody } from '../validators/plan.schema';
 
 /* Savings tracker — R19 AC4–AC6 + extra income R20, design §12.4. Every member; group-scoped. */
 
 const inr = (n: number) =>
   new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 2 }).format(n);
 
-/** GET /api/savings → overall, this month so far, history, withdrawals. */
+/** R37: the group's one goal as the client sees it (no group id; who last changed it, by name). */
+async function goalOf(groupId: Types.ObjectId) {
+  const goal = await SavingsGoal.findOne({ groupId }).populate<{ updatedBy: UserDoc | null }>('updatedBy', 'name');
+  if (!goal) return null;
+  return {
+    name: goal.name,
+    target: goal.target,
+    targetMonth: goal.targetMonth ?? null,
+    updatedBy: goal.updatedBy ? { id: goal.updatedBy.id as string, name: goal.updatedBy.name } : null,
+    updatedAt: (goal as unknown as { updatedAt: Date }).updatedAt.toISOString(),
+  };
+}
+
+/**
+ * Every savings response (GET and the add / delete ones, which the Savings tab swaps in whole) carries the goal,
+ * so the ring never disappears after a withdrawal (design §19.6).
+ */
+async function summary(groupId: Types.ObjectId) {
+  const [savings, goal] = await Promise.all([getSavings(groupId), goalOf(groupId)]);
+  return { ...savings, goal };
+}
+
+/** GET /api/savings → overall, this month so far, history, withdrawals, goal. */
 export async function getSavingsSummary(req: Request, res: Response): Promise<void> {
-  res.json(await getSavings(groupIdOf(req)));
+  res.json(await summary(groupIdOf(req)));
+}
+
+/**
+ * PUT /api/savings/goal → 200 + the savings summary (R37 AC1). Upsert: the group has at most one goal.
+ * A target month in the past is refused, except keeping the stored one unchanged while editing name / target.
+ */
+export async function putSavingsGoal(req: Request, res: Response): Promise<void> {
+  const groupId = groupIdOf(req);
+  const body = req.body as SavingsGoalBody;
+  if (body.targetMonth && body.targetMonth < currentMonth()) {
+    const existing = await SavingsGoal.findOne({ groupId }, { targetMonth: 1 }).lean();
+    if (existing?.targetMonth !== body.targetMonth) {
+      const message = 'Target month cannot be in the past';
+      throw new HttpError(400, message, { targetMonth: message });
+    }
+  }
+  await SavingsGoal.findOneAndUpdate(
+    { groupId },
+    {
+      $set: { name: body.name, target: Math.round(body.target * 100) / 100, targetMonth: body.targetMonth, updatedBy: req.user!._id },
+      $setOnInsert: { groupId },
+    },
+    { upsert: true, runValidators: true },
+  );
+  res.json(await summary(groupId));
+}
+
+/** DELETE /api/savings/goal → 204; 404 when there is none. */
+export async function deleteSavingsGoal(req: Request, res: Response): Promise<void> {
+  const result = await SavingsGoal.deleteOne({ groupId: groupIdOf(req) });
+  if (!result.deletedCount) throw new HttpError(404, 'No savings goal set');
+  res.status(204).end();
 }
 
 /**
@@ -35,7 +91,7 @@ export async function createWithdrawal(req: Request, res: Response): Promise<voi
   }
 
   await Withdrawal.create({ groupId, amount, date: parseIsoDate(body.date), reason: body.reason, userId: req.user!._id });
-  res.status(201).json(await getSavings(groupId));
+  res.status(201).json(await summary(groupId));
 }
 
 /**
@@ -59,7 +115,7 @@ export async function createExtraIncome(req: Request, res: Response): Promise<vo
     note: body.note,
     userId: req.user!._id,
   });
-  res.status(201).json(await getSavings(groupId));
+  res.status(201).json(await summary(groupId));
 }
 
 /** DELETE /api/savings/extra-income/:id → 204 (hard delete after confirm; may make overall negative — R20 AC4). */

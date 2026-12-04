@@ -12,7 +12,13 @@ import { buildExpenseFilter, escapeRegex } from '../services/filter-builder';
 import { budgetAlertsAfterResponse } from '../services/budget-alerts';
 import { assertNotDuplicate } from '../services/duplicates';
 import { assertSalaryEntered } from '../services/plan';
-import type { ExpenseBody, ExpenseFilter, ExpenseListQuery, MerchantQuery } from '../validators/expense.schema';
+import type {
+  ExpenseBody,
+  ExpenseFilter,
+  ExpenseListQuery,
+  HintsQuery,
+  MerchantQuery,
+} from '../validators/expense.schema';
 
 /*
  * Every query in this file includes `groupId` (design §8.2 scoping rule): an id from another group behaves
@@ -87,12 +93,24 @@ export async function listExpenses(req: Request, res: Response): Promise<void> {
     ]),
   ]);
 
+  // R34 AC2 (design §19.3): whole-day totals for the days on this page — also the day's expenses on the next
+  // page — with the same filter. `$and` so the date list can't replace a date range already in the filter.
+  const dates = [...new Set(items.map((e) => e.date.getTime()))].map((t) => new Date(t));
+  const dayRows = dates.length
+    ? await Expense.aggregate<{ _id: Date; total: number }>([
+        { $match: { $and: [filter, { date: { $in: dates } }] } },
+        { $group: { _id: '$date', total: { $sum: '$amount' } } },
+      ])
+    : [];
+  const dayTotals = Object.fromEntries(dayRows.map((r) => [toIsoDate(r._id), round2(r.total)]));
+
   res.json({
     items,
     total: totals?.count ?? 0,
     page,
     pageSize,
     totalAmount: round2(totals?.total ?? 0),
+    dayTotals,
   });
 }
 
@@ -114,6 +132,38 @@ export async function listMerchants(req: Request, res: Response): Promise<void> 
     { $project: { _id: 0, name: 1 } },
   ]);
   res.json(rows.map((r) => r.name));
+}
+
+/**
+ * GET /api/expenses/hints?merchant=Swiggy (R33 AC1–AC2, design §19.2) — what the Add form can fill in:
+ * - `categoryId`: category of the group's LATEST active expense with that merchant (case-insensitive, trimmed);
+ * - `paymentMethod`: MY latest expense that has a payment method.
+ * Both null when there's nothing to go on.
+ */
+export async function getHints(req: Request, res: Response): Promise<void> {
+  const { merchant } = req.query as HintsQuery;
+  const groupId = groupIdOf(req);
+  const latest = { date: -1, createdAt: -1, _id: -1 } as const;
+  // Whole-name match, case-insensitive, spaces at the ends ignored (same rule as duplicates, R30).
+  const sameMerchant: Record<string, unknown> = {
+    groupId,
+    deletedAt: null,
+    merchant: new RegExp(`^\\s*${escapeRegex(merchant ?? '')}\\s*$`, 'i'),
+  };
+  const [byMerchant, mine] = await Promise.all([
+    merchant
+      ? Expense.findOne(sameMerchant, 'categoryId')
+          .sort(latest)
+          .lean<{ categoryId: Types.ObjectId }>()
+      : null,
+    Expense.findOne(
+      { groupId, deletedAt: null, userId: req.user!.id, paymentMethod: { $ne: null } }, // enum: never ''
+      'paymentMethod',
+    )
+      .sort(latest)
+      .lean<{ paymentMethod: string }>(),
+  ]);
+  res.json({ categoryId: byMerchant?.categoryId?.toString() ?? null, paymentMethod: mine?.paymentMethod ?? null });
 }
 
 /**

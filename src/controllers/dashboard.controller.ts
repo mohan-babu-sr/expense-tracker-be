@@ -33,6 +33,8 @@ interface FacetResult {
   byMonth: { _id: string; amount: number; count: number }[];
   byCategory: { amount: number; category: Record<string, unknown> | null }[];
   prevSoFar: { amount: number }[];
+  byCategoryMember: { _id: { categoryId: unknown; userId: unknown }; amount: number }[];
+  byDay: { _id: string; amount: number }[];
 }
 
 /**
@@ -84,6 +86,17 @@ export async function getDashboard(req: Request, res: Response): Promise<void> {
             { $match: { date: { $gte: prevStart, $lt: prevSoFarEnd } } },
             { $group: { _id: null, amount: { $sum: '$amount' } } },
           ],
+          // R36 AC3 "By member": the selected month split by category AND who spent it (design §19.5).
+          byCategoryMember: [
+            { $match: { date: { $gte: monthStart } } },
+            { $group: { _id: { categoryId: '$categoryId', userId: '$userId' }, amount: { $sum: '$amount' } } },
+          ],
+          // R36 AC4 calendar: the selected month per day (only days with spending; dates are UTC midnight).
+          byDay: [
+            { $match: { date: { $gte: monthStart } } },
+            { $group: { _id: { $dateToString: { format: '%Y-%m-%d', date: '$date' } }, amount: { $sum: '$amount' } } },
+            { $sort: { _id: 1 } },
+          ],
         },
       },
     ]),
@@ -120,6 +133,12 @@ export async function getDashboard(req: Request, res: Response): Promise<void> {
     amount: round2(row.amount),
   }));
 
+  const byCategoryMember = facets.byCategoryMember.map((row) => ({
+    categoryId: String(row._id.categoryId),
+    userId: String(row._id.userId),
+    amount: round2(row.amount),
+  }));
+
   // Oldest → newest, zero-filled so the bar chart always has 6 bars (R7 AC3).
   const last6Months = Array.from({ length: 6 }, (_, i) => {
     const m = addMonths(firstMonth, i);
@@ -139,6 +158,8 @@ export async function getDashboard(req: Request, res: Response): Promise<void> {
     changeVsPrevPct,
     compareTo: { month: prevMonth, toDay: compareDays }, // R7 AC1 v10: toDay null = the whole month
     byCategory,
+    byCategoryMember, // R36 AC3
+    byDay: facets.byDay.map((d) => ({ date: d._id, amount: round2(d.amount) })), // R36 AC4
     last6Months,
     recent,
     overBudget,

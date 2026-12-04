@@ -54,6 +54,12 @@ export const merchantQuerySchema = z.object({
 });
 export type MerchantQuery = z.infer<typeof merchantQuerySchema>;
 
+/** GET /expenses/hints?merchant= (R33 AC1–AC2). No merchant → only my last payment method. */
+export const hintsQuerySchema = z.object({
+  merchant: z.string().trim().max(50).optional(),
+});
+export type HintsQuery = z.infer<typeof hintsQuerySchema>;
+
 const PAGE_SIZES = [10, 25, 50];
 
 /** GET /expenses query = filters + pagination (NFR1). */

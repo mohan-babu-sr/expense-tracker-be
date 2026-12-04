@@ -63,6 +63,21 @@ export const withdrawalBodySchema = z.object({
 });
 export type WithdrawalBody = z.infer<typeof withdrawalBodySchema>;
 
+/**
+ * PUT /savings/goal body — R37 AC1, design §19.6. "Not in the past" needs the stored goal (an unchanged, already
+ * passed month may be kept while editing), so that check lives in the controller.
+ */
+export const savingsGoalBodySchema = z.object({
+  name: z
+    .string({ error: 'Name is required' })
+    .trim()
+    .min(1, 'Name is required')
+    .max(40, 'Name must be at most 40 characters'),
+  target: amountSchema,
+  targetMonth: monthSchema.nullable().optional().transform((v) => v ?? null),
+});
+export type SavingsGoalBody = z.infer<typeof savingsGoalBodySchema>;
+
 /** POST /savings/extra-income body — R20 AC1. The plan-start check needs the group, so it lives in the controller. */
 export const extraIncomeBodySchema = z.object({
   amount: amountSchema,
