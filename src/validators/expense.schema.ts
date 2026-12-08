@@ -44,6 +44,8 @@ export const expenseFilterSchema = z
     paymentMethod: z.enum(PAYMENT_METHODS).optional(),
     userId: objectIdSchema.optional(),
     q: z.string().trim().max(100).optional(),
+    // R42 AC6 (v12): all (default) / yes = counted only / no = only the not-counted category.
+    counted: z.enum(['all', 'yes', 'no']).default('all'),
   })
   .refine((f) => !f.from || !f.to || f.from <= f.to, { message: '"from" must be on or before "to"', path: ['to'] });
 export type ExpenseFilter = z.infer<typeof expenseFilterSchema>;

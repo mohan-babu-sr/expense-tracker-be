@@ -30,6 +30,15 @@ export interface NotifyPrefs {
   recap: boolean;
 }
 
+/** Safe to spend and upcoming payments (R43 AC2, design §21.6): ignore them / show a separate line / subtract them. */
+export const SAFE_TO_SPEND_MODES = ['ignore', 'show', 'subtract'] as const;
+export type SafeToSpendMode = (typeof SAFE_TO_SPEND_MODES)[number];
+
+/** Personal app preferences (v12). Mongoose defaults fill it for existing users — no migration. */
+export interface UserPrefs {
+  safeToSpend: SafeToSpendMode;
+}
+
 /** A person who signs in with mobile + PIN — design §8.2 (R13). One group per user. */
 export interface IUser extends Lockable {
   name: string;
@@ -43,6 +52,8 @@ export interface IUser extends Lockable {
   monthlyLimit: number | null;
   /** Notification choices (R28). Mongoose defaults fill it for existing users — no migration. */
   notify: NotifyPrefs;
+  /** R43 AC2 (v12). */
+  prefs: UserPrefs;
 }
 
 export type UserDoc = HydratedDocument<IUser>;
@@ -64,6 +75,9 @@ const userSchema = new Schema<IUser>(
       daysBefore: { type: Number, enum: NOTIFY_DAYS_BEFORE, default: 3 },
       budget: { type: Boolean, default: true },
       recap: { type: Boolean, default: true }, // R32 (v10): month recap
+    },
+    prefs: {
+      safeToSpend: { type: String, enum: SAFE_TO_SPEND_MODES, default: 'ignore' },
     },
   },
   {

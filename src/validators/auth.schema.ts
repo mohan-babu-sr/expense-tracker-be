@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { GROUP_CODE_PATTERN } from '../models/group.model';
-import { MOBILE_PATTERN } from '../models/user.model';
+import { MOBILE_PATTERN, SAFE_TO_SPEND_MODES } from '../models/user.model';
 
 /**
  * Accepts the ways people type a number — "98765 43210", "+91 98765-43210", "098765…" — and keeps the
@@ -55,6 +55,10 @@ export type AdminLoginBody = z.infer<typeof adminLoginSchema>;
  * because users may not change them (R13 AC4).
  */
 export const updateMeSchema = z.strictObject({ name: personName });
+
+/** PUT /me/prefs (R43 AC2, design §21.3) — personal app preferences. */
+export const prefsSchema = z.strictObject({ safeToSpend: z.enum(SAFE_TO_SPEND_MODES) });
+export type PrefsBody = z.infer<typeof prefsSchema>;
 export type UpdateMeBody = z.infer<typeof updateMeSchema>;
 
 /** PUT /me/pin (R13 AC4). */

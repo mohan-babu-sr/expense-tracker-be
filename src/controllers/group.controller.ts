@@ -4,7 +4,9 @@ import { HttpError } from '../middleware/error-handler';
 import { Group } from '../models/group.model';
 import { Passkey } from '../models/passkey.model';
 import { User } from '../models/user.model';
+import { notCountedFieldsOf } from '../services/counted';
 import { removeSubscriptionsOf } from '../services/push';
+import type { GroupSettingsBody } from '../validators/group.schema';
 
 /**
  * GET /api/groups/current — the caller's group with its members and pending join requests
@@ -24,6 +26,7 @@ export async function getCurrentGroup(req: Request, res: Response): Promise<void
     id: group.id as string,
     name: group.name,
     code: group.code,
+    ...notCountedFieldsOf(group),
     members: users.filter((u) => u.status === 'active').map(summary),
     pending: users.filter((u) => u.status === 'pending').map(summary),
   });
@@ -51,4 +54,18 @@ export async function rejectPending(req: Request, res: Response): Promise<void> 
   await Passkey.deleteMany({ userId: user._id }); // design §15.4
   await removeSubscriptionsOf(user._id); // R28 AC7
   res.status(204).end();
+}
+
+/**
+ * PUT /api/groups/current/settings — R43 AC1 (design §21.3): leave the not-counted category out of totals or not.
+ * Owner only; returns the two fields like GET /groups/current.
+ */
+export async function updateGroupSettings(req: Request, res: Response): Promise<void> {
+  if (req.user!.role !== 'owner') {
+    throw new HttpError(403, 'Only the group owner can change this', undefined, { code: 'NOT_OWNER' });
+  }
+  const { excludeNotCounted } = req.body as GroupSettingsBody;
+  const group = await Group.findByIdAndUpdate(groupIdOf(req), { $set: { excludeNotCounted } }, { new: true });
+  if (!group) throw new HttpError(404, 'Group not found');
+  res.json(notCountedFieldsOf(group));
 }

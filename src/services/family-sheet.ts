@@ -5,6 +5,7 @@ import { RegularItem, type IRegularItem } from '../models/regular-item.model';
 import { Salary } from '../models/salary.model';
 import { Upcoming, type Repeat } from '../models/upcoming.model';
 import { User } from '../models/user.model';
+import { excludedCategoryOf } from './counted';
 import { addMonths, currentMonth, toIsoDate } from './date-utils';
 import { nextDueMonth, round2 } from './plan';
 import { getSavings } from './savings';
@@ -44,7 +45,7 @@ const inr = (n: number) =>
 
 export async function familySheet(group: { _id: Types.ObjectId; name: string; code: string }): Promise<FamilySheet> {
   const groupId = group._id;
-  const [expenses, categories, savings, items, upcoming, salaries] = await Promise.all([
+  const [expenses, categories, savings, items, upcoming, salaries, excluded] = await Promise.all([
     Expense.find({ groupId, deletedAt: null })
       .sort({ date: -1, _id: -1 })
       .populate<{ user: { name: string } | null }>('user', 'name')
@@ -54,7 +55,10 @@ export async function familySheet(group: { _id: Types.ObjectId; name: string; co
     RegularItem.find({ groupId, deletedAt: null }).sort({ name: 1 }).lean(),
     Upcoming.find({ groupId, deletedAt: null }).sort({ dueDate: 1 }).lean(),
     Salary.find({ groupId }).lean(),
+    excludedCategoryOf(groupId),
   ]);
+  // R42 AC10 (v12): listed with Counted = No; left out of the monthly summary.
+  const isCounted: IsCounted = (e) => !excluded || !e.categoryId.equals(excluded);
   const categoryName = new Map(categories.map((c) => [c._id.toString(), c.name]));
   const catOf = (id: Types.ObjectId | null | undefined) => (id && categoryName.get(id.toString())) || '(No category)';
 
@@ -62,8 +66,8 @@ export async function familySheet(group: { _id: Types.ObjectId; name: string; co
     generatedAt: new Date().toISOString(),
     group: { name: group.name, code: group.code },
     tabs: [
-      expensesTab(expenses, catOf),
-      monthlySummaryTab(expenses, catOf),
+      expensesTab(expenses, catOf, isCounted),
+      monthlySummaryTab(expenses.filter(isCounted), catOf),
       await salaryPlanTab(savings, salaries),
       savingsActivityTab(savings),
       regularItemsTab(items),
@@ -83,13 +87,14 @@ type ExpenseRow = {
   user: { name: string } | null;
 };
 type CatOf = (id: Types.ObjectId | null | undefined) => string;
+type IsCounted = (e: ExpenseRow) => boolean;
 
 /** Every expense ever, newest first (R29 AC4). */
-function expensesTab(expenses: ExpenseRow[], catOf: CatOf): SheetTab {
+function expensesTab(expenses: ExpenseRow[], catOf: CatOf, isCounted: IsCounted): SheetTab {
   return {
     name: 'Expenses',
-    headers: ['Date', 'Month', 'Year', 'Member', 'Category', 'Amount', 'Merchant', 'Payment method', 'Note'],
-    types: ['date', 'month', 'number', 'text', 'text', 'money', 'text', 'text', 'text'],
+    headers: ['Date', 'Month', 'Year', 'Member', 'Category', 'Amount', 'Counted', 'Merchant', 'Payment method', 'Note'],
+    types: ['date', 'month', 'number', 'text', 'text', 'money', 'text', 'text', 'text', 'text'],
     rows: expenses.map((e) => {
       const iso = toIsoDate(e.date);
       return [
@@ -99,6 +104,7 @@ function expensesTab(expenses: ExpenseRow[], catOf: CatOf): SheetTab {
         e.user?.name ?? 'Former member',
         catOf(e.categoryId),
         e.amount,
+        isCounted(e) ? 'Yes' : 'No',
         e.merchant ?? '',
         e.paymentMethod ? PAYMENT_METHOD_LABELS[e.paymentMethod] : '',
         e.note ?? '',

@@ -6,6 +6,7 @@ import { RegularEntry } from '../models/regular-entry.model';
 import { RegularItem, type IRegularItem } from '../models/regular-item.model';
 import { Salary } from '../models/salary.model';
 import { User } from '../models/user.model';
+import { countedOnly, excludedCategoryOf } from './counted';
 import { currentMonth, monthRange, toIsoDate } from './date-utils';
 
 /*
@@ -291,14 +292,17 @@ export interface PlanMonth extends SalarySection {
   actual: number;
 }
 
-/** Σ of all the group's (not deleted) expenses per month, for a list of months — one aggregation. */
+/** Σ of the group's (not deleted, counted) expenses per month, for a list of months — one aggregation. */
 export async function spentByMonth(groupId: Types.ObjectId, from: string, to: string): Promise<Map<string, number>> {
+  // R42 AC4: someone else's money doesn't lower our savings — Plan, Savings and the recap all come through here.
+  const excluded = await excludedCategoryOf(groupId);
   const rows = await Expense.aggregate<{ _id: string; spent: number }>([
     {
       $match: {
         groupId,
         deletedAt: null,
         date: { $gte: monthRange(from).start, $lt: monthRange(to).end },
+        ...countedOnly(excluded),
       },
     },
     { $group: { _id: { $dateToString: { format: '%Y-%m', date: '$date' } }, spent: { $sum: '$amount' } } },

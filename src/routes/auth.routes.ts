@@ -9,6 +9,7 @@ import {
   me,
   register,
   updateMe,
+  updatePrefs,
   verifyPin,
 } from '../controllers/auth.controller';
 import {
@@ -25,6 +26,7 @@ import {
   adminLoginSchema,
   changePinSchema,
   loginSchema,
+  prefsSchema,
   registerSchema,
   updateMeSchema,
   verifyPinSchema,
@@ -76,3 +78,5 @@ meRouter.post('/push-subscriptions', validate(subscribeSchema), asyncHandler(sub
 meRouter.delete('/push-subscriptions', validate(endpointBodySchema), asyncHandler(unsubscribe));
 meRouter.post('/push-subscriptions/test', pushLimiter, validate(endpointBodySchema), asyncHandler(testPush));
 meRouter.put('/notify', validate(notifySchema), asyncHandler(updateNotify));
+// Personal preferences — Safe to spend and upcoming payments (R43 AC2, v12).
+meRouter.put('/prefs', validate(prefsSchema), asyncHandler(updatePrefs));

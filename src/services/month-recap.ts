@@ -5,6 +5,7 @@ import { PushLog } from '../models/push-log.model';
 import { PushSubscription } from '../models/push-subscription.model';
 import { User, type UserDoc } from '../models/user.model';
 import { getBudgetStatuses } from './budget-status';
+import { countedOnly, excludedCategoryOf, notCountedOnly } from './counted';
 import { addMonths, monthRange, todayIso } from './date-utils';
 import { isPlanMonth, monthPlan, planStartOf, round2, spentByMonth } from './plan';
 import { sendOnce, type PushMessage } from './push';
@@ -27,22 +28,30 @@ export interface MonthRecap {
   overBudget: string[];
   /** Members whose balance ended below zero (R15). */
   overMembers: string[];
+  /** R42 AC9 (v12, idea B): spending in the not-counted category that month; null when none. */
+  notCounted: { amount: number; categoryName: string } | null;
 }
 
 /** Recap of `month` for a group, or null when the month had no expenses. */
 export async function monthRecap(groupId: Types.ObjectId, month: string): Promise<MonthRecap | null> {
   const prev = addMonths(month, -1);
   const { start, end } = monthRange(month);
-  const [spentMap, [top], budgets, planStart] = await Promise.all([
+  const excluded = await excludedCategoryOf(groupId); // R42 AC4: totals and top category leave it out
+  const inMonth = { groupId, deletedAt: null, date: { $gte: start, $lt: end } };
+  const [spentMap, [top], budgets, planStart, [notCounted]] = await Promise.all([
     spentByMonth(groupId, prev, month),
     Expense.aggregate<{ _id: Types.ObjectId; amount: number }>([
-      { $match: { groupId, deletedAt: null, date: { $gte: start, $lt: end } } },
+      { $match: { ...inMonth, ...countedOnly(excluded) } },
       { $group: { _id: '$categoryId', amount: { $sum: '$amount' } } },
       { $sort: { amount: -1, _id: 1 } },
       { $limit: 1 },
     ]),
     getBudgetStatuses(groupId, month),
     planStartOf(groupId),
+    Expense.aggregate<{ amount: number }>([
+      { $match: { ...inMonth, ...notCountedOnly(excluded) } },
+      { $group: { _id: null, amount: { $sum: '$amount' } } },
+    ]),
   ]);
   const spent = round2(spentMap.get(month) ?? 0);
   if (spent === 0) return null; // amounts are > 0, so 0 = no expenses (R32 AC2: hidden)
@@ -60,6 +69,14 @@ export async function monthRecap(groupId: Types.ObjectId, month: string): Promis
     topCategory: top ? { name: topCategoryDoc?.name ?? 'Other', amount: round2(top.amount) } : null,
     overBudget: [budgets.overall, ...budgets.items].filter((b) => b?.status === 'danger').map((b) => budgetName(b!)),
     overMembers: budgets.members.filter((m) => m.balance !== null && m.balance < 0).map((m) => m.user.name),
+    notCounted:
+      excluded && notCounted?.amount
+        ? {
+            amount: round2(notCounted.amount),
+            categoryName:
+              (await Category.findById(excluded, 'name').lean<{ name: string }>())?.name ?? 'Not counted',
+          }
+        : null,
   };
 }
 
@@ -79,6 +96,7 @@ export function recapMessage(r: MonthRecap): PushMessage {
   parts.push(`Spent ${rupees(r.spent)}${change}`);
   if (r.saved !== null) parts.push(r.saved >= 0 ? `Saved ${rupees(r.saved)}` : `Short by ${rupees(-r.saved)}`);
   if (r.topCategory) parts.push(`Top: ${r.topCategory.name}`);
+  if (r.notCounted) parts.push(`${rupees(r.notCounted.amount)} not counted (${r.notCounted.categoryName})`); // R42 AC9
   return {
     title: `${MONTH_NAMES[Number(r.month.slice(5, 7)) - 1]} recap`,
     body: parts.join(' · '),

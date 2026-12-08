@@ -4,6 +4,8 @@ import { Category } from '../models/category.model';
 import { EXPENSE_POPULATE, Expense } from '../models/expense.model';
 import { getBudgetStatuses } from '../services/budget-status';
 import { getComingUp } from '../services/coming-up';
+import { countedOnly, excludedCategoryOf, notCountedOnly } from '../services/counted';
+import { Upcoming } from '../models/upcoming.model';
 import { salarySection } from '../services/plan';
 import { addDays, addMonths, currentMonth, daysInMonth, monthRange, todayIso } from '../services/date-utils';
 import type { DashboardQuery, RecapQuery } from '../validators/dashboard.schema';
@@ -60,9 +62,13 @@ export async function getDashboard(req: Request, res: Response): Promise<void> {
   const { start: prevStart } = monthRange(prevMonth);
   const prevSoFarEnd = compareDays === null ? prevStart : addDays(prevStart, compareDays); // exclusive
 
-  const [[facets], recent, budgets, comingUp, salaries] = await Promise.all([
+  // R42 AC4 (design §21.2): every number below leaves the not-counted category out — except `recent`, a list.
+  const excluded = await excludedCategoryOf(groupId);
+  const isCurrentMonth = month === today.slice(0, 7);
+
+  const [[facets], recent, budgets, comingUp, salaries, [notCounted], [due]] = await Promise.all([
     Expense.aggregate<FacetResult>([
-      { $match: { groupId, deletedAt: null, date: { $gte: windowStart, $lt: monthEnd } } },
+      { $match: { groupId, deletedAt: null, date: { $gte: windowStart, $lt: monthEnd }, ...countedOnly(excluded) } },
       {
         $facet: {
           byMonth: [
@@ -110,6 +116,18 @@ export async function getDashboard(req: Request, res: Response): Promise<void> {
     // R17 AC4 salary banner only. The Monthly plan card is gone (R19 AC7), so no monthPlan/getSavings here:
     // getSavings walks every plan month, which the dashboard no longer needs.
     salarySection(groupId, month),
+    // R42 AC8 (idea A): "+ ₹2,300 not counted" for the selected month.
+    Expense.aggregate<{ amount: number; count: number }>([
+      { $match: { groupId, deletedAt: null, date: { $gte: monthStart, $lt: monthEnd }, ...notCountedOnly(excluded) } },
+      { $group: { _id: null, amount: { $sum: '$amount' }, count: { $sum: 1 } } },
+    ]),
+    // R43 AC2 (design §21.6): the family's open Upcoming items due by the end of the CURRENT month, overdue included.
+    isCurrentMonth
+      ? Upcoming.aggregate<{ amount: number }>([
+          { $match: { groupId, doneAt: null, deletedAt: null, dueDate: { $lt: monthEnd } } },
+          { $group: { _id: null, amount: { $sum: '$amount' } } },
+        ])
+      : Promise.resolve([]),
   ]);
 
   const monthTotals = new Map(facets.byMonth.map((m) => [m._id, m]));
@@ -167,5 +185,7 @@ export async function getDashboard(req: Request, res: Response): Promise<void> {
     members: budgets.members, // "My balance" card (R15 AC6)
     comingUp, // "Coming up" card (R14 AC6)
     plan: { month, started: salaries.started, missing: salaries.missing }, // R17 AC4 banner
+    notCounted: { amount: round2(notCounted?.amount ?? 0), count: notCounted?.count ?? 0 }, // R42 AC8
+    dueThisMonth: round2(due?.amount ?? 0), // R43 AC2 — 0 for other months
   });
 }

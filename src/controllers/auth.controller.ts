@@ -8,6 +8,7 @@ import { PushSubscription } from '../models/push-subscription.model';
 import { removeSubscriptionsOf } from '../services/push';
 import { logoutSchema } from '../validators/push.schema';
 import { User, type UserDoc } from '../models/user.model';
+import { notCountedFieldsOf } from '../services/counted';
 import { createGroup, findGroupByCode, removeGroup, type GroupDoc } from '../services/group.service';
 import { verifySecretWithLockout } from '../services/lockout';
 import { hashSecret } from '../services/secret';
@@ -16,6 +17,7 @@ import type {
   AdminLoginBody,
   ChangePinBody,
   LoginBody,
+  PrefsBody,
   RegisterBody,
   UpdateMeBody,
   VerifyPinBody,
@@ -27,7 +29,15 @@ type Me =
       kind: 'user';
       user: ReturnType<UserDoc['toJSON']>;
       /** planStartMonth (v10, R31): where savings start — the closed-month confirm needs it. */
-      group: { id: string; name: string; code: string; planStartMonth: string | null } | null;
+      group: {
+        id: string;
+        name: string;
+        code: string;
+        planStartMonth: string | null;
+        /** R42 / R43 AC1 (v12): the not-counted category and whether it is left out of totals. */
+        notCountedCategoryId: string | null;
+        excludeNotCounted: boolean;
+      } | null;
       status: string;
       /** Registered fingerprint / Face ID devices (R26 AC6, R27 AC1). */
       passkeyCount: number;
@@ -38,7 +48,13 @@ export async function userMe(user: UserDoc, group: GroupDoc | null): Promise<Me>
   return {
     kind: 'user',
     user: user.toJSON(), // toJSON removes pinHash & lockout fields (user.model.ts)
-    group: group && { id: group.id as string, name: group.name, code: group.code, planStartMonth: group.planStartMonth ?? null },
+    group: group && {
+      id: group.id as string,
+      name: group.name,
+      code: group.code,
+      planStartMonth: group.planStartMonth ?? null,
+      ...notCountedFieldsOf(group),
+    },
     status: user.status,
     passkeyCount: await Passkey.countDocuments({ userId: user._id }),
   };
@@ -169,6 +185,13 @@ export async function me(req: Request, res: Response): Promise<void> {
   }
   const user = req.user!;
   res.json(await userMe(user, await Group.findById(user.groupId)));
+}
+
+/** PUT /api/me/prefs — personal preferences (R43 AC2). Returns the saved prefs. */
+export async function updatePrefs(req: Request, res: Response): Promise<void> {
+  const { safeToSpend } = req.body as PrefsBody;
+  const updated = await User.findByIdAndUpdate(req.user!._id, { $set: { 'prefs.safeToSpend': safeToSpend } }, { new: true });
+  res.json(updated!.prefs);
 }
 
 /** PUT /api/me — change own name. Mobile and group can't be changed here (R13 AC4). */

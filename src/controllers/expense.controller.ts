@@ -12,6 +12,7 @@ import { buildExpenseFilter, escapeRegex } from '../services/filter-builder';
 import { budgetAlertsAfterResponse } from '../services/budget-alerts';
 import { assertNotDuplicate } from '../services/duplicates';
 import { assertSalaryEntered } from '../services/plan';
+import { excludedCategoryOf } from '../services/counted';
 import type {
   ExpenseBody,
   ExpenseFilter,
@@ -77,8 +78,14 @@ async function assertOwner(req: Request, expense: IExpense): Promise<void> {
 /** GET /api/expenses — filters + pagination, newest first, category + user populated (R2, R6, NFR1). */
 export async function listExpenses(req: Request, res: Response): Promise<void> {
   const query = req.query as unknown as ExpenseListQuery;
-  const { filter } = buildExpenseFilter(query, groupIdOf(req));
+  const excluded = await excludedCategoryOf(groupIdOf(req));
+  const { filter } = buildExpenseFilter(query, groupIdOf(req), excluded);
   const { page, pageSize } = query;
+
+  // R42 AC4/AC7 (design §21.2): totals are counted-only; the not-counted part is summed separately.
+  // With nothing excluded, `$eq` with null never matches (every expense has a category) → all counted.
+  const isNotCounted = { $eq: ['$categoryId', excluded] };
+  const countedAmount = { $sum: { $cond: [isNotCounted, 0, '$amount'] } };
 
   // Page of items and the totals for ALL matching expenses, in parallel.
   const [items, [totals]] = await Promise.all([
@@ -87,9 +94,16 @@ export async function listExpenses(req: Request, res: Response): Promise<void> {
       .skip((page - 1) * pageSize)
       .limit(pageSize)
       .populate(EXPENSE_POPULATE),
-    Expense.aggregate<{ total: number; count: number }>([
+    Expense.aggregate<{ total: number; count: number; notCounted: number }>([
       { $match: filter },
-      { $group: { _id: null, total: { $sum: '$amount' }, count: { $sum: 1 } } },
+      {
+        $group: {
+          _id: null,
+          total: countedAmount,
+          count: { $sum: 1 },
+          notCounted: { $sum: { $cond: [isNotCounted, '$amount', 0] } },
+        },
+      },
     ]),
   ]);
 
@@ -99,7 +113,7 @@ export async function listExpenses(req: Request, res: Response): Promise<void> {
   const dayRows = dates.length
     ? await Expense.aggregate<{ _id: Date; total: number }>([
         { $match: { $and: [filter, { date: { $in: dates } }] } },
-        { $group: { _id: '$date', total: { $sum: '$amount' } } },
+        { $group: { _id: '$date', total: countedAmount } }, // R42 AC4: day headers = counted total only
       ])
     : [];
   const dayTotals = Object.fromEntries(dayRows.map((r) => [toIsoDate(r._id), round2(r.total)]));
@@ -110,6 +124,7 @@ export async function listExpenses(req: Request, res: Response): Promise<void> {
     page,
     pageSize,
     totalAmount: round2(totals?.total ?? 0),
+    notCountedAmount: round2(totals?.notCounted ?? 0), // R42 AC6–AC7
     dayTotals,
   });
 }
@@ -171,7 +186,8 @@ export async function getHints(req: Request, res: Response): Promise<void> {
  * Same filters as the list (no pagination), same order (newest first).
  */
 export async function exportExpenses(req: Request, res: Response): Promise<void> {
-  const { filter, from, to } = buildExpenseFilter(req.query as unknown as ExpenseFilter, groupIdOf(req));
+  const excluded = await excludedCategoryOf(groupIdOf(req));
+  const { filter, from, to } = buildExpenseFilter(req.query as unknown as ExpenseFilter, groupIdOf(req), excluded);
 
   // lean(): plain objects, no Mongoose document overhead — faster for thousands of rows.
   const expenses = await Expense.find(filter)
@@ -182,12 +198,13 @@ export async function exportExpenses(req: Request, res: Response): Promise<void>
 
   const ddmmyyyy = (d: Date) => toIsoDate(d).split('-').reverse().join('-'); // 2026-11-06 → 06-11-2026
   const csv = toCsv(
-    ['Date', 'User', 'Category', 'Amount', 'Merchant', 'Payment Method', 'Note'],
+    ['Date', 'User', 'Category', 'Amount', 'Counted', 'Merchant', 'Payment Method', 'Note'], // Counted: R42 AC10
     expenses.map((e) => [
       ddmmyyyy(e.date),
       e.user?.name ?? '', // member name (R12 v2); empty if the account was deleted
       e.category?.name ?? '',
       e.amount.toFixed(2),
+      excluded && e.categoryId.equals(excluded) ? 'No' : 'Yes',
       e.merchant,
       e.paymentMethod ? PAYMENT_METHOD_LABELS[e.paymentMethod] : '',
       e.note,

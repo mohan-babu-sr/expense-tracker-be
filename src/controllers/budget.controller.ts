@@ -4,6 +4,7 @@ import { groupIdOf } from '../middleware/auth';
 import { HttpError } from '../middleware/error-handler';
 import { Budget } from '../models/budget.model';
 import { Category } from '../models/category.model';
+import { Group } from '../models/group.model';
 import { User } from '../models/user.model';
 import { getBudgetStatuses, memberSpent, toMemberBudget } from '../services/budget-status';
 import { currentMonth } from '../services/date-utils';
@@ -24,6 +25,10 @@ export async function upsertBudget(req: Request, res: Response): Promise<void> {
 
   if (!(await Category.exists({ _id: categoryId, groupId }))) {
     throw new HttpError(400, 'Validation failed', { categoryId: 'Category not found' });
+  }
+  // R42 AC3 (design §21.3): the not-counted category's spending is never tracked, so it can't have a budget.
+  if (await Group.exists({ _id: groupId, notCountedCategoryId: categoryId })) {
+    throw new HttpError(400, 'Validation failed', { categoryId: 'This category is not counted in totals' });
   }
 
   // Upsert = "update if it exists, otherwise insert" in one atomic call; the unique index on

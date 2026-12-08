@@ -17,6 +17,13 @@ export interface IGroup {
    * which would silently start the plan for un-migrated groups.
    */
   planStartMonth?: string;
+  /**
+   * R42 (v12, design §21.1): THE category whose expenses are listed but left out of every total. One field on the
+   * group (not a flag per category) makes "at most one" true by construction. null = none.
+   */
+  notCountedCategoryId: Types.ObjectId | null;
+  /** R43 AC1: owner's switch. Off → the not-counted category counts like any other. Default on (safe for old groups). */
+  excludeNotCounted: boolean;
 }
 
 /** Group code rule (R13 AC2): 6–20 letters, digits or "-". Shared with the zod schemas. */
@@ -29,6 +36,8 @@ const groupSchema = new Schema<IGroup>(
     codeLower: { type: String, required: true, unique: true },
     createdBy: { type: Schema.Types.ObjectId, ref: 'User', default: null },
     planStartMonth: { type: String, match: /^\d{4}-(0[1-9]|1[0-2])$/ },
+    notCountedCategoryId: { type: Schema.Types.ObjectId, ref: 'Category', default: null },
+    excludeNotCounted: { type: Boolean, default: true },
   },
   { timestamps: true, toJSON: toJsonOptions },
 );

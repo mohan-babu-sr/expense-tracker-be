@@ -2,6 +2,7 @@ import type { Types } from 'mongoose';
 import { Budget } from '../models/budget.model';
 import { Expense } from '../models/expense.model';
 import { User, type UserDoc, type UserRole } from '../models/user.model';
+import { countedOnly, excludedCategoryOf } from './counted';
 import { monthRange } from './date-utils';
 
 export type BudgetLevel = 'ok' | 'warning' | 'danger';
@@ -63,8 +64,9 @@ export function toMemberBudget(user: UserDoc, spentRaw: number): MemberBudget {
 /** What one member spent in `month` (R15 AC2: expenses whose spender is that member). */
 export async function memberSpent(groupId: Types.ObjectId, userId: Types.ObjectId, month: string): Promise<number> {
   const { start, end } = monthRange(month);
+  const excluded = await excludedCategoryOf(groupId); // R42 AC4: not-counted spending uses no one's limit
   const [row] = await Expense.aggregate<{ spent: number }>([
-    { $match: { groupId, userId, deletedAt: null, date: { $gte: start, $lt: end } } },
+    { $match: { groupId, userId, deletedAt: null, date: { $gte: start, $lt: end }, ...countedOnly(excluded) } },
     { $group: { _id: null, spent: { $sum: '$amount' } } },
   ]);
   return row?.spent ?? 0;
@@ -77,7 +79,9 @@ export async function memberSpent(groupId: Types.ObjectId, userId: Types.ObjectI
  */
 export async function getBudgetStatuses(groupId: Types.ObjectId, month: string): Promise<BudgetStatuses> {
   const { start, end } = monthRange(month);
-  const inMonth = { $match: { groupId, deletedAt: null, date: { $gte: start, $lt: end } } };
+  // R42 AC4: the not-counted category is left out of category budgets, the overall total and member balances.
+  const excluded = await excludedCategoryOf(groupId);
+  const inMonth = { $match: { groupId, deletedAt: null, date: { $gte: start, $lt: end }, ...countedOnly(excluded) } };
 
   const [budgets, users, byCategory, byUser] = await Promise.all([
     // categoryId null = the retired stored overall budget (removed by migrate:v3) — ignored here.

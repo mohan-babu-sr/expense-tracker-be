@@ -10,6 +10,13 @@ export const categoryBodySchema = z.object({
     .max(50)
     .regex(/^[a-z0-9_]+$/, 'Icon must be a Material icon name, e.g. "pets"'),
   color: z.string().trim().regex(/^#[0-9a-fA-F]{6}$/, 'Color must be a hex value like #E57373'),
+  /**
+   * R42 AC1 (v12, design §21.3): false = make this THE not-counted category, true = count it again.
+   * Omitted = leave as is (older apps and members' ordinary edits).
+   */
+  countInTotals: z.boolean().optional(),
+  /** R42 AC2: the user confirmed "Switch" — another category stops being the not-counted one. */
+  replaceNotCounted: z.boolean().optional(),
 });
 
 export type CategoryBody = z.infer<typeof categoryBodySchema>;
