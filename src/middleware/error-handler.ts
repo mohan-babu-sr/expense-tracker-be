@@ -34,6 +34,12 @@ export function errorHandler(err: unknown, _req: Request, res: Response, _next: 
     return;
   }
 
+  // Body over express.json()'s limit (100 kB; 300 kB for month notes, R44) — was a generic 500 before v13.
+  if (typeof err === 'object' && err !== null && (err as { type?: unknown }).type === 'entity.too.large') {
+    res.status(413).json({ message: 'This is too large to save' });
+    return;
+  }
+
   // Mongoose: invalid ObjectId in a query, e.g. GET /expenses/abc
   if (err instanceof Error && err.name === 'CastError') {
     res.status(400).json({ message: 'Invalid id' });

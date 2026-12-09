@@ -19,6 +19,9 @@ export function createApp(): express.Express {
   // Render sits behind one load balancer; trusting 1 hop lets Express read X-Forwarded-Proto/-For from it.
   app.set('trust proxy', 1);
 
+  // R44 month notes can be up to ~200 kB of HTML (design §22.2). Only this path gets the bigger limit; once it has
+  // parsed the body, the global parser below sees it's done and skips. Everything else keeps the 100 kB default.
+  app.use('/api/plan/notes', express.json({ limit: '300kb' }));
   app.use(express.json());
   app.use(cookieParser()); // fills req.cookies — the session cookie (design §8.1)
   // Skip the health check: the keep-awake pinger (design §8.5, T40) calls it every 10 min and would bury the

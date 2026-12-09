@@ -1,12 +1,13 @@
 import type { Types } from 'mongoose';
 import { Category } from '../models/category.model';
 import { Expense, PAYMENT_METHOD_LABELS } from '../models/expense.model';
+import { MonthNote } from '../models/month-note.model';
 import { RegularItem, type IRegularItem } from '../models/regular-item.model';
 import { Salary } from '../models/salary.model';
 import { Upcoming, type Repeat } from '../models/upcoming.model';
 import { User } from '../models/user.model';
 import { excludedCategoryOf } from './counted';
-import { addMonths, currentMonth, toIsoDate } from './date-utils';
+import { addMonths, currentMonth, toIsoDate, todayIso } from './date-utils';
 import { nextDueMonth, round2 } from './plan';
 import { getSavings } from './savings';
 
@@ -45,7 +46,7 @@ const inr = (n: number) =>
 
 export async function familySheet(group: { _id: Types.ObjectId; name: string; code: string }): Promise<FamilySheet> {
   const groupId = group._id;
-  const [expenses, categories, savings, items, upcoming, salaries, excluded] = await Promise.all([
+  const [expenses, categories, savings, items, upcoming, salaries, excluded, notes] = await Promise.all([
     Expense.find({ groupId, deletedAt: null })
       .sort({ date: -1, _id: -1 })
       .populate<{ user: { name: string } | null }>('user', 'name')
@@ -56,6 +57,11 @@ export async function familySheet(group: { _id: Types.ObjectId; name: string; co
     Upcoming.find({ groupId, deletedAt: null }).sort({ dueDate: 1 }).lean(),
     Salary.find({ groupId }).lean(),
     excludedCategoryOf(groupId),
+    // R44 AC9: SHARED notes only (ownerId null) — private notes never go to the family sheet.
+    MonthNote.find({ groupId, ownerId: null, text: { $ne: '' } })
+      .sort({ month: -1 })
+      .populate<{ updatedBy: { name: string } | null }>('updatedBy', 'name')
+      .lean(),
   ]);
   // R42 AC10 (v12): listed with Counted = No; left out of the monthly summary.
   const isCounted: IsCounted = (e) => !excluded || !e.categoryId.equals(excluded);
@@ -72,6 +78,7 @@ export async function familySheet(group: { _id: Types.ObjectId; name: string; co
       savingsActivityTab(savings),
       regularItemsTab(items),
       upcomingTab(upcoming, catOf),
+      notesTab(notes),
       aboutTab(group, expenses.length, savings.overall),
     ],
   };
@@ -223,6 +230,28 @@ function upcomingTab(upcoming: UpcomingRow[], catOf: CatOf): SheetTab {
       u.doneAt ? 'Done' : 'Open',
       u.note ?? '',
     ]),
+  };
+}
+
+type NoteRow = { month: string; text: string; updatedAt?: Date; updatedBy: { name: string } | null };
+
+/**
+ * Shared month notes as plain text (R44 AC9, design §22.6): one row per line, newest month first. The text was made
+ * when the note was saved (services/note-html.ts → noteText), with "• ", "1. ", "☐ " / "☑ " in front of list items.
+ * Text is the LAST column, so a long line doesn't push the other columns off screen.
+ */
+function notesTab(notes: NoteRow[]): SheetTab {
+  const rows: Cell[][] = [];
+  for (const n of notes) {
+    const by = n.updatedBy?.name ?? 'Former member';
+    const on = n.updatedAt ? todayIso(n.updatedAt) : null; // India date (NFR7), not UTC
+    n.text.split('\n').forEach((line, i) => rows.push([n.month, i + 1, by, on, line]));
+  }
+  return {
+    name: 'Notes',
+    headers: ['Month', 'Line', 'Last edited by', 'Edited on', 'Text'],
+    types: ['month', 'number', 'text', 'date', 'text'],
+    rows,
   };
 }
 

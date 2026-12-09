@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { getNote, putNote } from '../controllers/note.controller';
 import { getPlan, setSalary, updateRegularEntry } from '../controllers/plan.controller';
 import {
   createRegularItem,
@@ -26,6 +27,7 @@ import {
   savingsGoalBodySchema,
   withdrawalBodySchema,
 } from '../validators/plan.schema';
+import { noteBodySchema, noteQuerySchema } from '../validators/note.schema';
 
 /** /api/plan — monthly plan (R17–R19, design §12.4). Every member, no owner guard (R17 AC2, R18 AC5). */
 export const planRouter = Router();
@@ -38,6 +40,14 @@ planRouter.put(
   asyncHandler(setSalary),
 );
 planRouter.put('/regular-entries/:id', validate(regularEntryBodySchema), asyncHandler(updateRegularEntry));
+// R44 month notes (design §22.2): shared or the caller's own private note. Larger JSON limit — see app.ts.
+planRouter.get('/notes/:month', validate(noteQuerySchema, 'query'), asyncHandler(getNote));
+planRouter.put(
+  '/notes/:month',
+  validate(noteQuerySchema, 'query'),
+  validate(noteBodySchema),
+  asyncHandler(putNote),
+);
 
 /** /api/regular-items — templates (R18). */
 export const regularItemRouter = Router();
