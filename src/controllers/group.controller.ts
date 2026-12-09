@@ -43,6 +43,7 @@ async function findPendingOr404(req: Request) {
 export async function approvePending(req: Request, res: Response): Promise<void> {
   const user = await findPendingOr404(req);
   user.status = 'active';
+  user.joinedAt = new Date(); // R17 AC6 v13.4: salary expected from this month
   await user.save();
   res.status(204).end();
 }

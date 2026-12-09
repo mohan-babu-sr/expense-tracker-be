@@ -6,9 +6,10 @@ import { RegularEntry } from '../models/regular-entry.model';
 import { RegularItem } from '../models/regular-item.model';
 import { Salary } from '../models/salary.model';
 import { User } from '../models/user.model';
-import { currentMonth } from '../services/date-utils';
-import { monthLabel, monthPlan, planStartOf, toEntryView } from '../services/plan';
-import type { PlanQuery, RegularEntryBody, SalaryBody } from '../validators/plan.schema';
+import { addMonths, currentMonth } from '../services/date-utils';
+import { round2 } from '../services/money';
+import { isPlanMonth, isSalaryExpected, monthLabel, monthPlan, planStartOf, toEntryView } from '../services/plan';
+import type { PlanQuery, RegularEntryBody, SalaryBody, SalaryStatusQuery } from '../validators/plan.schema';
 
 /* Monthly plan — design §12.4. Every member may read and write (R17 AC2, R18 AC5); all queries group-scoped. */
 
@@ -19,8 +20,29 @@ export async function getPlan(req: Request, res: Response): Promise<void> {
 }
 
 /**
+ * GET /api/plan/salary-status?month=&userId= → { started, missing, previousAmount } (v13.3, ARCH-EXP-003).
+ * The "salary first" check before Add (R17 AC3) — 2 small queries instead of the whole month plan. `missing` uses
+ * the same rule as the server's gate (assertSalaryEntered). `previousAmount` (last month's salary, for "Same as last
+ * month") is only ever sent for the caller's OWN salary (R22: no one else's amount without a PIN).
+ */
+export async function getSalaryStatus(req: Request, res: Response): Promise<void> {
+  const groupId = groupIdOf(req);
+  const { month = currentMonth(), userId } = req.query as SalaryStatusQuery;
+  const me = String(req.user!._id);
+  const who = userId ?? me;
+  const started = isPlanMonth(await planStartOf(groupId), month);
+  const [entered, expected, previous] = await Promise.all([
+    started ? Salary.exists({ groupId, month, userId: who }) : null,
+    started ? isSalaryExpected(groupId, who, month) : false, // R17 AC6 v13.4
+    who === me ? Salary.findOne({ groupId, month: addMonths(month, -1), userId: who }, { amount: 1 }).lean() : null,
+  ]);
+  res.json({ started, missing: started && expected && !entered, previousAmount: previous?.amount ?? null });
+}
+
+/**
  * PUT /api/plan/salaries/:userId?month= — set one member's salary for a month (R17 AC1–AC2, AC5) → PlanMonth.
- * userId must be an ACTIVE member of the caller's group, else 404 (same rule as member limits).
+ * userId must be an ACTIVE member of the caller's group, else 404 (same rule as member limits) — or, for a
+ * correction (R17 AC5 v13.4), a former member who already has a salary in this group and month.
  * Months before the plan start are refused: they are never counted, so a salary there would only confuse.
  */
 export async function setSalary(req: Request, res: Response): Promise<void> {
@@ -29,8 +51,13 @@ export async function setSalary(req: Request, res: Response): Promise<void> {
   const month = (req.query as PlanQuery).month ?? currentMonth();
   const { amount } = req.body as SalaryBody;
 
-  const member = isValidObjectId(userId) ? await User.exists({ _id: userId, groupId, status: 'active' }) : null;
-  if (!member) throw new HttpError(404, 'Member not found');
+  const [member, existing] = isValidObjectId(userId)
+    ? await Promise.all([
+        User.exists({ _id: userId, groupId, status: 'active' }),
+        Salary.exists({ groupId, month, userId }),
+      ])
+    : [null, null];
+  if (!member && !existing) throw new HttpError(404, 'Member not found');
 
   const start = await planStartOf(groupId);
   if (start === null || month < start) {
@@ -41,7 +68,7 @@ export async function setSalary(req: Request, res: Response): Promise<void> {
   // Upsert on the unique { groupId, month, userId } key: first save creates, later saves edit (R17 AC5).
   await Salary.findOneAndUpdate(
     { groupId, month, userId },
-    { amount: Math.round(amount * 100) / 100, updatedBy: req.user!.id },
+    { amount: round2(amount), updatedBy: req.user!.id },
     { upsert: true, runValidators: true },
   );
   res.json(await monthPlan(groupId, month));
@@ -59,7 +86,7 @@ export async function updateRegularEntry(req: Request, res: Response): Promise<v
   const entry = isValidObjectId(id) ? await RegularEntry.findOne({ _id: id, groupId }) : null;
   if (!entry) throw new HttpError(404, 'Regular entry not found');
 
-  if (amount !== undefined) entry.amount = Math.round(amount * 100) / 100;
+  if (amount !== undefined) entry.amount = round2(amount);
   if (paid === true && !entry.paidAt) {
     entry.paidAt = new Date();
     entry.paidBy = req.user!._id;

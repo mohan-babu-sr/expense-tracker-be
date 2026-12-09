@@ -23,7 +23,20 @@ async function main(): Promise<void> {
   await seedAdmin(env.ADMIN_INITIAL_PASSWORD);
 
   const app = createApp();
-  app.listen(env.PORT, () => {
+  // Express 5 calls this callback ALSO when listening fails, with the error — without the check it printed
+  // "listening" even when Windows refused the port (EACCES: port inside a Hyper-V/WSL reserved range).
+  app.listen(env.PORT, (err?: Error) => {
+    if (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      const hint =
+        code === 'EACCES'
+          ? ' — Windows may have reserved this port (see `netsh interface ipv4 show excludedportrange protocol=tcp`). Use another PORT in server/.env (and client/proxy.conf.json), or restart the "winnat" service as admin.'
+          : code === 'EADDRINUSE'
+            ? ' — another program is already using this port.'
+            : '';
+      console.error(`❌ Cannot listen on port ${env.PORT}: ${err.message}${hint}`);
+      process.exit(1);
+    }
     console.log(`API listening on http://localhost:${env.PORT}/api`);
   });
 }

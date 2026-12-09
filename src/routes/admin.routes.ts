@@ -14,6 +14,7 @@ import {
   resetUserPin,
 } from '../controllers/admin.controller';
 import { asyncHandler } from '../middleware/async-handler';
+import { objectIdParam } from '../middleware/object-id-param';
 import { requireAdmin, requireAuth } from '../middleware/auth';
 import { validate } from '../middleware/validate';
 import {
@@ -27,6 +28,7 @@ import {
 
 /** /api/admin — design §8.3, R13 AC5–AC6. */
 export const adminRouter = Router();
+adminRouter.param('id', objectIdParam); // v13.4: malformed id → 404
 
 adminRouter.use(requireAuth);
 

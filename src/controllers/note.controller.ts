@@ -5,6 +5,7 @@ import { HttpError } from '../middleware/error-handler';
 import { MonthNote, NOTE_MAX_TEXT } from '../models/month-note.model';
 import type { UserDoc } from '../models/user.model';
 import { addMonths } from '../services/date-utils';
+import { monthLabel, planStartOf } from '../services/plan';
 import { cleanNoteHtml, noteText } from '../services/note-html';
 import { type NoteBody, type NoteQuery, noteParamsSchema } from '../validators/note.schema';
 
@@ -66,6 +67,14 @@ export async function putNote(req: Request, res: Response): Promise<void> {
   const key = keyOf(req);
   const { scope } = req.query as unknown as NoteQuery;
   const body = req.body as NoteBody;
+
+  // R44 AC1 v13.2 (design §22.2): saves start at the plan start month (a note that already exists stays editable),
+  // so nobody can fill the shared database with notes for the year 0001.
+  const start = await planStartOf(key.groupId);
+  if (start && key.month < start && !(await MonthNote.exists(key))) {
+    const message = `Notes start from ${monthLabel(start)}`;
+    throw new HttpError(400, message, { month: message });
+  }
 
   const html = cleanNoteHtml(body.html);
   const { lines, length } = noteText(html);

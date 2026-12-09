@@ -15,10 +15,11 @@ export const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
 };
 
 /**
- * Populate spec used by every endpoint that returns expenses: the category, and the member who spent it
- * (name only — never mobile or anything else about the user).
+ * Populate spec used by every endpoint that returns expenses: the category, and the member who spent it.
+ * `status` + `groupId` are read only to work out `user.active` in toJSON (R23 AC5 v13.4) and are removed there —
+ * the client gets `{ id, name, active }`, never mobile or anything else about the user.
  */
-export const EXPENSE_POPULATE = [{ path: 'category' }, { path: 'user', select: 'name' }];
+export const EXPENSE_POPULATE = [{ path: 'category' }, { path: 'user', select: 'name status groupId' }];
 
 /** Shape of an expense document — design §1 (R1–R4, R6), §8.2 (group + member). */
 export interface IExpense {
@@ -56,6 +57,13 @@ const expenseSchema = new Schema<IExpense>(
         toJsonOptions.transform(doc, ret);
         if (ret.date instanceof Date) ret.date = toIsoDate(ret.date); // API sends YYYY-MM-DD
         delete ret.deletedAt; // internal: clients only ever see active expenses
+        // R23 AC5 (v13.4, design §23.1): is the payer still an active member of THIS group?
+        const user = ret.user as Record<string, unknown> | null | undefined;
+        if (user && typeof user === 'object') {
+          user.active = user.status === 'active' && String(user.groupId) === String(ret.groupId);
+          delete user.status;
+          delete user.groupId;
+        }
         return ret;
       },
     },

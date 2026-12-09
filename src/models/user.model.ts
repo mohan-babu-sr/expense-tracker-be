@@ -13,6 +13,8 @@ export const MOBILE_PATTERN = /^[6-9]\d{9}$/;
 export interface Lockable {
   failedAttempts: number;
   lockedUntil: Date | null;
+  /** Locks in a row (R13 AC3 v13.2): 1st 15 min, 2nd 1 h, 3rd+ 24 h. Back to 0 after a correct secret. */
+  lockCount: number;
   /** Bumped to invalidate every existing session of this account (design §8.1). */
   tokenVersion: number;
 }
@@ -54,6 +56,11 @@ export interface IUser extends Lockable {
   notify: NotifyPrefs;
   /** R43 AC2 (v12). */
   prefs: UserPrefs;
+  /**
+   * When they became an active member of their CURRENT group (R17 AC6 v13.4, design §23.2): salaries are expected
+   * from this month on. null = account from before v13.4 → `createdAt` is used.
+   */
+  joinedAt: Date | null;
 }
 
 export type UserDoc = HydratedDocument<IUser>;
@@ -69,6 +76,7 @@ const userSchema = new Schema<IUser>(
     monthlyLimit: { type: Number, default: null, min: 0.01 },
     failedAttempts: { type: Number, default: 0 },
     lockedUntil: { type: Date, default: null },
+    lockCount: { type: Number, default: 0 },
     tokenVersion: { type: Number, default: 0 },
     notify: {
       upcoming: { type: Boolean, default: true },
@@ -79,10 +87,11 @@ const userSchema = new Schema<IUser>(
     prefs: {
       safeToSpend: { type: String, enum: SAFE_TO_SPEND_MODES, default: 'ignore' },
     },
+    joinedAt: { type: Date, default: null },
   },
   {
     timestamps: true,
-    toJSON: toJsonOptionsWithout('pinHash', 'failedAttempts', 'lockedUntil', 'tokenVersion'),
+    toJSON: toJsonOptionsWithout('pinHash', 'failedAttempts', 'lockedUntil', 'lockCount', 'tokenVersion'),
   },
 );
 

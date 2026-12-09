@@ -4,6 +4,7 @@ import { HttpError } from '../middleware/error-handler';
 import { Category } from '../models/category.model';
 import { REPEAT_MONTHS, Upcoming } from '../models/upcoming.model';
 import { addMonthsClamped, parseIsoDate } from '../services/date-utils';
+import { round2 } from '../services/money';
 import type { UpcomingBody, UpcomingQuery } from '../validators/upcoming.schema';
 
 /*
@@ -11,7 +12,6 @@ import type { UpcomingBody, UpcomingQuery } from '../validators/upcoming.schema'
  * Nothing here creates expenses — the real expense is recorded as usual when it is paid (R14 AC7).
  */
 
-const round2 = (n: number) => Math.round(n * 100) / 100;
 
 async function toFields(req: Request, body: UpcomingBody) {
   const groupId = groupIdOf(req);

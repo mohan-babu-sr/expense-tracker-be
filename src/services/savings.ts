@@ -5,7 +5,7 @@ import { Salary } from '../models/salary.model';
 import { User } from '../models/user.model';
 import { Withdrawal } from '../models/withdrawal.model';
 import { addMonths, currentMonth, toIsoDate } from './date-utils';
-import { ensureEntries, limitsTotalOf, monthsBetween, planStartOf, round2, spentByMonth } from './plan';
+import { ensureEntriesRange, limitsTotalOf, monthsBetween, planStartOf, round2, spentByMonth } from './plan';
 
 /*
  * Savings tracker — R19 AC3–AC6 + R20, design §12.3. Every month starts at ₹0; a month's actual savings join the
@@ -108,9 +108,9 @@ export async function getSavings(groupId: Types.ObjectId): Promise<Savings> {
     };
   }
 
-  // All plan months start..now. ensureEntries first, so a month nobody opened still has its regular entries.
+  // All plan months start..now. Entries first (one bulkWrite), so a month nobody opened still has them.
   const months = Array.from({ length: monthsBetween(start, now) + 1 }, (_, i) => addMonths(start, i));
-  for (const m of months) await ensureEntries(groupId, m, start);
+  await ensureEntriesRange(groupId, start, start, now);
 
   const inRange = { groupId, month: { $gte: start, $lte: now } };
   const [salaryRows, regularRows, spentMap, limitsTotal] = await Promise.all([

@@ -12,6 +12,7 @@ import type { DashboardQuery, RecapQuery } from '../validators/dashboard.schema'
 import { env } from '../config/env';
 import { HttpError } from '../middleware/error-handler';
 import { monthRecap, recapMonthFor } from '../services/month-recap';
+import { round2 } from '../services/money';
 
 /**
  * GET /api/dashboard/recap — last month's recap while today is the 1st–7th (R32 AC2, design §18.7);
@@ -29,7 +30,6 @@ export async function getRecap(req: Request, res: Response): Promise<void> {
   res.json(recap);
 }
 
-const round2 = (n: number) => Math.round(n * 100) / 100;
 
 interface FacetResult {
   byMonth: { _id: string; amount: number; count: number }[];

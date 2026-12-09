@@ -13,6 +13,7 @@ import { budgetAlertsAfterResponse } from '../services/budget-alerts';
 import { assertNotDuplicate } from '../services/duplicates';
 import { assertSalaryEntered } from '../services/plan';
 import { excludedCategoryOf } from '../services/counted';
+import { round2 } from '../services/money';
 import type {
   ExpenseBody,
   ExpenseFilter,
@@ -26,7 +27,6 @@ import type {
  * exactly like an id that doesn't exist (404 / "not found"), so nothing about other groups leaks (R13 AC8).
  */
 
-const round2 = (n: number) => Math.round(n * 100) / 100;
 
 /**
  * Validated body → document fields. Missing optional fields become `undefined` so PUT clears them.
@@ -39,8 +39,9 @@ async function toExpenseFields(req: Request, body: ExpenseBody, existing?: IExpe
     throw new HttpError(400, 'Validation failed', { categoryId: 'Category not found' });
   }
 
-  // R13 AC9: default = the signed-in member; otherwise must be an active member of this group.
-  const userId = body.userId ?? req.user!.id;
+  // R13 AC9: default = the signed-in member (new) or the current payer (edit — v13.4: the owner fixing a former
+  // member's expense must not take it over); otherwise must be an active member of this group.
+  const userId = body.userId ?? existing?.userId.toString() ?? req.user!.id;
   const unchanged = existing && existing.userId.toString() === userId;
   if (!unchanged && !(await User.exists({ _id: userId, groupId, status: 'active' }))) {
     throw new HttpError(400, 'Validation failed', { userId: 'Not a member of this group' });
@@ -68,11 +69,19 @@ async function findActiveOr404(req: Request) {
 /**
  * R23 AC4 (design §14.2): only the member the expense belongs to may change, delete or restore it — even if
  * someone else added it for them. 403 names the owner so the message is useful.
+ * R23 AC5 (v13.4, design §23.1): when that member is no longer active in this group (disabled, moved, deleted),
+ * the group owner may change it instead.
  */
 async function assertOwner(req: Request, expense: IExpense): Promise<void> {
   if (expense.userId.toString() === req.user!.id) return;
-  const owner = await User.findById(expense.userId, 'name').lean<{ name: string }>();
-  throw new HttpError(403, owner ? `Only ${owner.name} can change this expense` : 'This expense can no longer be changed');
+  const owner = await User.findById(expense.userId, 'name status groupId').lean();
+  const active = !!owner && owner.status === 'active' && owner.groupId.equals(expense.groupId);
+  if (!active && req.user!.role === 'owner') return;
+  if (!owner) throw new HttpError(403, 'Only the group owner can change this expense');
+  throw new HttpError(
+    403,
+    active ? `Only ${owner.name} can change this expense` : `${owner.name} is no longer active — only the group owner can change this expense`,
+  );
 }
 
 /** GET /api/expenses — filters + pagination, newest first, category + user populated (R2, R6, NFR1). */

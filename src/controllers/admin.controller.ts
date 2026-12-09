@@ -3,6 +3,7 @@ import { Types, type QueryFilter } from 'mongoose';
 import { HttpError } from '../middleware/error-handler';
 import { Admin } from '../models/admin.model';
 import { Group } from '../models/group.model';
+import { MonthNote } from '../models/month-note.model';
 import { Passkey } from '../models/passkey.model';
 import { User, type IUser, type UserDoc } from '../models/user.model';
 import { escapeRegex } from '../services/filter-builder';
@@ -162,6 +163,7 @@ export async function adminCreateUser(req: Request, res: Response): Promise<void
     groupId: group._id,
     role: await roleForNewMember(group._id),
     status: 'active',
+    joinedAt: new Date(), // R17 AC6 v13.4
   });
   await saveUser(user);
   res.status(201).json((await withGroups([user]))[0]);
@@ -170,12 +172,14 @@ export async function adminCreateUser(req: Request, res: Response): Promise<void
 /**
  * PUT /api/admin/users/:id — name, mobile, group (R13 AC6). A new mobile or group signs the user out.
  * Moving groups: their past expenses stay with the old group (R13 AC8); they join the new one as a member
- * (owner if it's empty) and keep their status.
+ * (owner if it's empty) and keep their status. v13.4 (R13 AC8, R17 AC6): their private notes in the old group are
+ * deleted (no one else could read them) and their salary duty starts in the month they moved.
  */
 export async function adminUpdateUser(req: Request, res: Response): Promise<void> {
   const user = await findUserOr404(req);
   const body = req.body as UpdateUserBody;
   let signOut = false;
+  let leftGroup: Types.ObjectId | null = null;
 
   if (body.name !== undefined) user.name = body.name;
 
@@ -187,7 +191,9 @@ export async function adminUpdateUser(req: Request, res: Response): Promise<void
 
   if (body.groupId !== undefined && body.groupId !== user.groupId.toString()) {
     const group = await findGroupOr400(body.groupId);
+    leftGroup = user.groupId;
     user.groupId = group._id;
+    user.joinedAt = new Date();
     user.role = await roleForNewMember(group._id, user._id);
     user.monthlyLimit = null; // set by the old group's owner (R15 AC7)
     signOut = true;
@@ -195,6 +201,7 @@ export async function adminUpdateUser(req: Request, res: Response): Promise<void
 
   if (signOut) user.tokenVersion += 1;
   await saveUser(user);
+  if (leftGroup) await MonthNote.deleteMany({ groupId: leftGroup, ownerId: user._id });
   res.json((await withGroups([user]))[0]);
 }
 
@@ -204,6 +211,7 @@ export async function resetUserPin(req: Request, res: Response): Promise<void> {
   user.pinHash = await hashSecret((req.body as ResetPinBody).pin);
   user.failedAttempts = 0;
   user.lockedUntil = null;
+  user.lockCount = 0; // R13 AC3 v13.2: a reset starts the lock count again
   user.tokenVersion += 1;
   await user.save();
   res.status(204).end();
@@ -214,6 +222,7 @@ export async function approveUser(req: Request, res: Response): Promise<void> {
   const user = await findUserOr404(req);
   if (user.status !== 'pending') throw new HttpError(409, 'Only pending users can be approved');
   user.status = 'active';
+  user.joinedAt = new Date(); // R17 AC6 v13.4
   await user.save();
   res.status(204).end();
 }

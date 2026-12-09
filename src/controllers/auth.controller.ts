@@ -103,6 +103,7 @@ export async function register(req: Request, res: Response): Promise<void> {
       groupId: group._id,
       role: isCreate ? 'owner' : 'member',
       status: isCreate ? 'active' : 'pending',
+      joinedAt: isCreate ? new Date() : null, // R17 AC6 v13.4: a joiner's month is set on approval
     });
   } catch (err) {
     if (isCreate) await removeGroup(group._id); // don't leave an empty group behind
@@ -219,6 +220,7 @@ export async function changePin(req: Request, res: Response): Promise<void> {
   user.tokenVersion += 1;
   user.failedAttempts = 0;
   user.lockedUntil = null;
+  user.lockCount = 0;
   await user.save();
 
   startUserSession(res, user);

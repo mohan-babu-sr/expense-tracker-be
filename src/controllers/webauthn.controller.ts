@@ -108,9 +108,10 @@ export async function loginVerify(req: Request, res: Response): Promise<void> {
 
   if (user.status === 'disabled') throw new HttpError(403, 'This account is disabled. Please contact the admin.');
   // R26 AC7: a fingerprint can't be guessed, so it clears the wrong-PIN counter and lock.
-  if (user.failedAttempts > 0 || user.lockedUntil) {
+  if (user.failedAttempts > 0 || user.lockedUntil || user.lockCount) {
     user.failedAttempts = 0;
     user.lockedUntil = null;
+    user.lockCount = 0;
     await user.save();
   }
   startUserSession(res, user);

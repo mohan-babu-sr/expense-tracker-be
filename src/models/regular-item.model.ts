@@ -21,6 +21,11 @@ export interface IRegularItem {
   /** `YYYY-MM` or null — last month it can be due (e.g. a policy that matures). */
   endMonth: string | null;
   note?: string;
+  /**
+   * `YYYY-MM` — no entries are ever created before this month (R18 AC5 v13.3): set to the current month when the
+   * item is created or its schedule changes, so closed months keep what they had. null = items from before v13.3.
+   */
+  entriesFrom?: string | null;
   /** Soft delete: past entries keep pointing at it (they carry their own name copy anyway). */
   deletedAt: Date | null;
 }
@@ -34,6 +39,7 @@ const regularItemSchema = new Schema<IRegularItem>(
     startMonth: { type: String, required: true, match: MONTH },
     endMonth: { type: String, default: null, match: MONTH },
     note: { type: String, trim: true, maxlength: 200 },
+    entriesFrom: { type: String, default: null, match: MONTH },
     deletedAt: { type: Date, default: null },
   },
   {

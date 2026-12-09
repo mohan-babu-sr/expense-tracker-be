@@ -9,12 +9,19 @@ import { Withdrawal } from '../models/withdrawal.model';
 import { currentMonth, parseIsoDate } from '../services/date-utils';
 import { monthLabel, planStartOf } from '../services/plan';
 import { getSavings } from '../services/savings';
+import { round2 } from '../services/money';
 import type { ExtraIncomeBody, SavingsGoalBody, WithdrawalBody } from '../validators/plan.schema';
 
 /* Savings tracker — R19 AC4–AC6 + extra income R20, design §12.4. Every member; group-scoped. */
 
+// Whole rupees show no ".00" (v13.3, QA-PLAN-003) — the same as the client's money pipe.
 const inr = (n: number) =>
-  new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 2 }).format(n);
+  new Intl.NumberFormat('en-IN', {
+    style: 'currency',
+    currency: 'INR',
+    minimumFractionDigits: Number.isInteger(n) ? 0 : 2,
+    maximumFractionDigits: 2,
+  }).format(n);
 
 /** R37: the group's one goal as the client sees it (no group id; who last changed it, by name). */
 async function goalOf(groupId: Types.ObjectId) {
@@ -60,7 +67,7 @@ export async function putSavingsGoal(req: Request, res: Response): Promise<void>
   await SavingsGoal.findOneAndUpdate(
     { groupId },
     {
-      $set: { name: body.name, target: Math.round(body.target * 100) / 100, targetMonth: body.targetMonth, updatedBy: req.user!._id },
+      $set: { name: body.name, target: round2(body.target), targetMonth: body.targetMonth, updatedBy: req.user!._id },
       $setOnInsert: { groupId },
     },
     { upsert: true, runValidators: true },
@@ -82,7 +89,7 @@ export async function deleteSavingsGoal(req: Request, res: Response): Promise<vo
 export async function createWithdrawal(req: Request, res: Response): Promise<void> {
   const groupId = groupIdOf(req);
   const body = req.body as WithdrawalBody;
-  const amount = Math.round(body.amount * 100) / 100;
+  const amount = round2(body.amount);
 
   const { overall } = await getSavings(groupId);
   if (amount > overall) {
@@ -109,7 +116,7 @@ export async function createExtraIncome(req: Request, res: Response): Promise<vo
 
   await ExtraIncome.create({
     groupId,
-    amount: Math.round(body.amount * 100) / 100,
+    amount: round2(body.amount),
     date: parseIsoDate(body.date),
     source: body.source,
     note: body.note,

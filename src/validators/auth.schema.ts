@@ -14,8 +14,21 @@ export const mobile = z
   .transform(normalizeMobile)
   .pipe(z.string().regex(MOBILE_PATTERN, 'Enter a 10-digit mobile number starting with 6, 7, 8 or 9'));
 
+/**
+ * R13 AC2 v13.2: one repeated digit (1111) or a straight run up or down (1234, 0123, 9876, 654321) is the first thing
+ * anyone tries. Client twin: client/src/app/shared/utils/validators.ts.
+ */
+export function isEasyPin(pin: string): boolean {
+  const d = [...pin].map(Number);
+  const steps = d.slice(1).map((x, i) => x - d[i]);
+  return steps.every((s) => s === 0) || steps.every((s) => s === 1) || steps.every((s) => s === -1);
+}
+
 /** New PINs (R13 AC2). */
-export const newPin = z.string({ error: 'PIN is required' }).regex(/^\d{4,6}$/, 'PIN must be 4 to 6 digits');
+export const newPin = z
+  .string({ error: 'PIN is required' })
+  .regex(/^\d{4,6}$/, 'PIN must be 4 to 6 digits')
+  .refine((p) => !isEasyPin(p), 'This PIN is too easy to guess — avoid 1111 or 1234');
 
 /** Entered PINs / passwords are only length-checked: a wrong format should get the same generic answer. */
 export const enteredSecret = z.string({ error: 'Required' }).min(1, 'Required').max(72); // bcrypt uses max 72 bytes

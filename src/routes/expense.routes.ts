@@ -11,6 +11,7 @@ import {
   updateExpense,
 } from '../controllers/expense.controller';
 import { asyncHandler } from '../middleware/async-handler';
+import { objectIdParam } from '../middleware/object-id-param';
 import { validate } from '../middleware/validate';
 import {
   expenseBodySchema,
@@ -21,6 +22,7 @@ import {
 } from '../validators/expense.schema';
 
 export const expenseRouter = Router();
+expenseRouter.param('id', objectIdParam); // v13.4: malformed id → 404
 
 expenseRouter.get('/', validate(expenseListQuerySchema, 'query'), asyncHandler(listExpenses));
 expenseRouter.post('/', validate(expenseBodySchema), asyncHandler(createExpense));

@@ -4,7 +4,9 @@ import { groupIdOf } from '../middleware/auth';
 import { HttpError } from '../middleware/error-handler';
 import { RegularItem, type IRegularItem } from '../models/regular-item.model';
 import { currentMonth } from '../services/date-utils';
-import { nextDueMonth, syncCurrentEntry } from '../services/plan';
+import { addMonths } from '../services/date-utils';
+import { ensureEntriesRange, nextDueMonth, planStartOf, syncCurrentEntry } from '../services/plan';
+import { round2 } from '../services/money';
 import type { RegularItemBody } from '../validators/plan.schema';
 
 /* Regular item templates — R18, design §12.3–12.4. Every member may manage them (R18 AC5); group-scoped. */
@@ -16,7 +18,7 @@ function withNextDue(item: { toJSON(): unknown } & Pick<IRegularItem, 'startMont
 
 const fieldsOf = (b: RegularItemBody) => ({
   name: b.name,
-  amount: Math.round(b.amount * 100) / 100,
+  amount: round2(b.amount),
   every: b.every,
   startMonth: b.startMonth,
   endMonth: b.endMonth,
@@ -37,26 +39,48 @@ export async function listRegularItems(req: Request, res: Response): Promise<voi
 }
 
 /**
- * POST /api/regular-items → 201. Nothing else to do: the next GET /plan creates this month's entry if it's due
- * (ensureEntries adds missing entries — also for past plan months that were never opened).
+ * Before a template changes or goes: create its still-missing entries of past plan months from the OLD template,
+ * so months nobody opened keep what they had (R18 AC5 v13.3).
+ */
+async function keepPast(item: InstanceType<typeof RegularItem>): Promise<void> {
+  const start = await planStartOf(item.groupId);
+  await ensureEntriesRange(item.groupId, start, start ?? currentMonth(), addMonths(currentMonth(), -1), [item.toObject()]);
+}
+
+/**
+ * POST /api/regular-items → 201. The next GET /plan creates this month's entry if it's due. v13.3 (R18 AC5, owner
+ * decision Q5): a past start month only sets the rhythm — entries start at the current month (`entriesFrom`), so
+ * closed months keep what they had.
  */
 export async function createRegularItem(req: Request, res: Response): Promise<void> {
-  const item = await RegularItem.create({ groupId: groupIdOf(req), ...fieldsOf(req.body as RegularItemBody) });
+  const item = await RegularItem.create({
+    groupId: groupIdOf(req),
+    ...fieldsOf(req.body as RegularItemBody),
+    entriesFrom: currentMonth(),
+  });
   res.status(201).json(withNextDue(item));
 }
 
 /** PUT /api/regular-items/:id — current & future months follow; past and paid entries stay (R18 AC5). */
 export async function updateRegularItem(req: Request, res: Response): Promise<void> {
   const item = await findOr404(req);
+  const before = { amount: item.amount, schedule: `${item.startMonth}/${item.every}/${item.endMonth}` };
+  await keepPast(item);
   item.set(fieldsOf(req.body as RegularItemBody));
+  // A new schedule never reaches back into closed months (R18 AC5 v13.3).
+  if (`${item.startMonth}/${item.every}/${item.endMonth}` !== before.schedule) {
+    const now = currentMonth();
+    if (!item.entriesFrom || item.entriesFrom < now) item.entriesFrom = now;
+  }
   await item.save();
-  await syncCurrentEntry(item);
+  await syncCurrentEntry(item, before.amount);
   res.json(withNextDue(item));
 }
 
 /** DELETE /api/regular-items/:id → 204. Soft delete; removes this month's unpaid entry, past months keep theirs. */
 export async function deleteRegularItem(req: Request, res: Response): Promise<void> {
   const item = await findOr404(req);
+  await keepPast(item);
   item.deletedAt = new Date();
   await item.save();
   await syncCurrentEntry(item);

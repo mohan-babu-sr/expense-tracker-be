@@ -8,6 +8,7 @@ import { Group } from '../models/group.model';
 import { User } from '../models/user.model';
 import { getBudgetStatuses, memberSpent, toMemberBudget } from '../services/budget-status';
 import { currentMonth } from '../services/date-utils';
+import { round2 } from '../services/money';
 import type { BudgetBody, BudgetQuery, MemberLimitBody } from '../validators/budget.schema';
 
 /* Every query is scoped to the caller's group (design §8.2). Writes are owner-only (requireOwner, R15 AC5). */
@@ -36,7 +37,7 @@ export async function upsertBudget(req: Request, res: Response): Promise<void> {
   // fields (groupId, categoryId) become fields of the new document.
   const budget = await Budget.findOneAndUpdate(
     { groupId, categoryId },
-    { amount: Math.round(amount * 100) / 100 },
+    { amount: round2(amount) },
     { upsert: true, returnDocument: 'after', runValidators: true },
   ).populate('category');
 
@@ -64,7 +65,7 @@ export async function setMemberLimit(req: Request, res: Response): Promise<void>
   const user = isValidObjectId(userId) ? await User.findOne({ _id: userId, groupId, status: 'active' }) : null;
   if (!user) throw new HttpError(404, 'Member not found');
 
-  user.monthlyLimit = limit === null ? null : Math.round(limit * 100) / 100;
+  user.monthlyLimit = limit === null ? null : round2(limit);
   await user.save();
   res.json(toMemberBudget(user, await memberSpent(groupId, user._id, month ?? currentMonth())));
 }

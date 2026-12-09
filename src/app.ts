@@ -19,6 +19,14 @@ export function createApp(): express.Express {
   // Render sits behind one load balancer; trusting 1 hop lets Express read X-Forwarded-Proto/-For from it.
   app.set('trust proxy', 1);
 
+  // v13.3 (SEC-API-001): don't advertise the framework, and stop browsers guessing content types. The full header
+  // set (CSP etc.) for the pages is in client/vercel.json; the API only serves JSON, so these two are enough here.
+  app.disable('x-powered-by');
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    next();
+  });
+
   // R44 month notes can be up to ~200 kB of HTML (design §22.2). Only this path gets the bigger limit; once it has
   // parsed the body, the global parser below sees it's done and skips. Everything else keeps the 100 kB default.
   app.use('/api/plan/notes', express.json({ limit: '300kb' }));

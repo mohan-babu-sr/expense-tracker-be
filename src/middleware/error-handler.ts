@@ -40,9 +40,10 @@ export function errorHandler(err: unknown, _req: Request, res: Response, _next: 
     return;
   }
 
-  // Mongoose: invalid ObjectId in a query, e.g. GET /expenses/abc
+  // Mongoose: invalid ObjectId in a query. Ids in the URL are checked first (objectIdParam → 404); this is the
+  // fallback, also 404 (v13.4, ARCH-PLAN-004): a malformed id is just an id that doesn't exist.
   if (err instanceof Error && err.name === 'CastError') {
-    res.status(400).json({ message: 'Invalid id' });
+    res.status(404).json({ message: 'Not found' });
     return;
   }
 

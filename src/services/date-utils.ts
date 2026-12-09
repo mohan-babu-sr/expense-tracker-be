@@ -89,3 +89,9 @@ export function addMonthsClamped(date: Date, months: number): Date {
   const lastDay = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
   return new Date(Date.UTC(y, m, Math.min(date.getUTCDate(), lastDay)));
 }
+
+/** English month names — user-facing messages ("November 2026", "November recap"). One list (v13.4). */
+export const MONTH_NAMES = [
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December',
+] as const;

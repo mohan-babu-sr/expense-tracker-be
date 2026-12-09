@@ -7,7 +7,8 @@ import { RegularItem, type IRegularItem } from '../models/regular-item.model';
 import { Salary } from '../models/salary.model';
 import { User } from '../models/user.model';
 import { countedOnly, excludedCategoryOf } from './counted';
-import { currentMonth, monthRange, toIsoDate } from './date-utils';
+import { MONTH_NAMES, addMonths, currentMonth, monthRange, toIsoDate, todayIso } from './date-utils';
+import { round2 } from './money';
 
 /*
  * Monthly plan rules — design §12.3 (R17–R19).
@@ -15,12 +16,7 @@ import { currentMonth, monthRange, toIsoDate } from './date-utils';
  * expenses on each request, so an edit to a past month can never leave a stale total behind.
  */
 
-export const round2 = (n: number) => Math.round(n * 100) / 100;
-
-const MONTH_NAMES = [
-  'January', 'February', 'March', 'April', 'May', 'June',
-  'July', 'August', 'September', 'October', 'November', 'December',
-];
+export { round2 } from './money'; // v13.4: one definition (services/money.ts); re-exported for older imports
 
 /** '2026-11' → 'November 2026' (user-facing messages). */
 export function monthLabel(month: string): string {
@@ -92,6 +88,27 @@ export interface SalarySection {
   salaryTotal: number;
 }
 
+/**
+ * The month a member joined their current group, India time (R17 AC6 v13.4, design §23.2) — salaries are expected
+ * from then on. Accounts from before v13.4 have no `joinedAt` → the month the account was created.
+ */
+export function joinMonthOf(user: { joinedAt?: Date | null; createdAt?: Date }): string {
+  const when = user.joinedAt ?? user.createdAt;
+  return when ? todayIso(when).slice(0, 7) : '0000-00';
+}
+
+/**
+ * Is `userId` expected to have a salary in `month`? Only an ACTIVE member of the group who had joined by then
+ * (R17 AC6): former members and later joiners never block anyone (salary gate, salary-status).
+ */
+export async function isSalaryExpected(groupId: Types.ObjectId, userId: string, month: string): Promise<boolean> {
+  const user = await User.findOne(
+    { _id: userId, groupId, status: 'active' },
+    { joinedAt: 1, createdAt: 1 },
+  ).lean<{ joinedAt?: Date | null; createdAt?: Date }>();
+  return !!user && joinMonthOf(user) <= month;
+}
+
 /** Salaries of a month — the salary part of `PlanMonth` (design §12.4). */
 export async function salarySection(
   groupId: Types.ObjectId,
@@ -100,7 +117,7 @@ export async function salarySection(
 ): Promise<SalarySection> {
   const [start, members, salaries] = await Promise.all([
     planStartMonth === undefined ? planStartOf(groupId) : planStartMonth,
-    User.find({ groupId, status: 'active' }, { name: 1 }).sort({ name: 1 }).lean(),
+    User.find({ groupId, status: 'active' }, { name: 1, joinedAt: 1, createdAt: 1 }).sort({ name: 1 }).lean(),
     Salary.find({ groupId, month }).lean(),
   ]);
 
@@ -126,7 +143,9 @@ export async function salarySection(
       former,
     };
   };
-  const rows = members.map((m) => toRow(m._id.toString(), false));
+  // R17 AC6 v13.4: a member who joined after this month isn't listed (or missing) — unless they entered one anyway.
+  const expected = members.filter((m) => joinMonthOf(m) <= month || byUser.has(m._id.toString()));
+  const rows = expected.map((m) => toRow(m._id.toString(), false));
   for (const s of salaries) {
     const id = s.userId.toString();
     if (!memberIds.has(id)) rows.push(toRow(id, true));
@@ -150,6 +169,7 @@ export async function assertSalaryEntered(groupId: Types.ObjectId, userId: strin
   const month = toIsoDate(date).slice(0, 7);
   if (!isPlanMonth(await planStartOf(groupId), month)) return;
   if (await Salary.exists({ groupId, month, userId })) return;
+  if (!(await isSalaryExpected(groupId, userId, month))) return; // R17 AC6: former members / later joiners
 
   const user = await User.findById(userId, { name: 1 }).lean();
   const name = user?.name ?? 'This member';
@@ -175,31 +195,56 @@ export interface RegularEntryView {
   paidBy: NamedUser | null;
 }
 
+type EntrySource = Pick<IRegularItem, 'name' | 'amount' | 'startMonth' | 'endMonth' | 'every' | 'entriesFrom'> & {
+  _id: Types.ObjectId;
+};
+
 /**
- * Creates the missing entries of `month` from the templates (design §12.3) — only for plan months up to the
- * current month (future months are previews). Upserts with $setOnInsert: existing entries are never changed,
- * and the unique { groupId, itemId, month } index makes two parallel calls safe.
+ * Creates the missing entries of every plan month `from..to` (capped at the current month — future months are
+ * previews) from the templates, in ONE bulkWrite (design §12.3; v13.3: one round-trip instead of two per month,
+ * ARCH-PLAN-001). Upserts with $setOnInsert: existing entries are never changed, and the unique
+ * { groupId, itemId, month } index makes parallel calls safe. Never before an item's `entriesFrom` (R18 AC5 v13.3).
+ * `items` = only these templates (used to keep an item's past before it is edited); default = all live ones.
  */
-export async function ensureEntries(groupId: Types.ObjectId, month: string, start: string | null): Promise<void> {
-  if (!isPlanMonth(start, month) || month > currentMonth()) return;
-  const items = await RegularItem.find({ groupId, deletedAt: null }).lean();
-  const due = items.filter((i) => isDue(i, month));
-  if (!due.length) return;
-  try {
-    await RegularEntry.bulkWrite(
-      due.map((i) => ({
+export async function ensureEntriesRange(
+  groupId: Types.ObjectId,
+  start: string | null,
+  from: string,
+  to: string,
+  items?: EntrySource[],
+): Promise<void> {
+  if (start === null) return;
+  const lo = from < start ? start : from;
+  const now = currentMonth();
+  const hi = to > now ? now : to;
+  if (lo > hi) return;
+  const sources = items ?? (await RegularItem.find({ groupId, deletedAt: null }).lean());
+  const ops = [];
+  for (let m = lo; m <= hi; m = addMonths(m, 1)) {
+    for (const i of sources) {
+      if (!isDue(i, m) || (i.entriesFrom && m < i.entriesFrom)) continue;
+      ops.push({
         updateOne: {
-          filter: { groupId, itemId: i._id, month },
+          filter: { groupId, itemId: i._id, month: m },
           update: { $setOnInsert: { name: i.name, amount: i.amount, paidAt: null, paidBy: null } },
           upsert: true,
         },
-      })),
-      { ordered: false },
-    );
+      });
+    }
+  }
+  if (!ops.length) return;
+  try {
+    await RegularEntry.bulkWrite(ops, { ordered: false });
   } catch (err) {
     // A parallel request inserted the same entry first → duplicate key; the entry exists, which is all we need.
     if ((err as { code?: unknown }).code !== 11000 && !String(err).includes('E11000')) throw err;
   }
+}
+
+/** The missing entries of one plan month (see ensureEntriesRange). */
+export async function ensureEntries(groupId: Types.ObjectId, month: string, start: string | null): Promise<void> {
+  if (!isPlanMonth(start, month)) return;
+  await ensureEntriesRange(groupId, start, month, month);
 }
 
 /** The regular entries of a month (sorted by name): saved entries, or template previews for future months. */
@@ -259,18 +304,23 @@ export function toEntryView(
  * Template edited or deleted (R18 AC5): only the CURRENT month's unpaid entry follows it — updated when the item
  * is still due, removed when it isn't (or the item was deleted). Past and paid entries are never touched; future
  * months follow the template automatically (they are previews).
+ * v13.3 (R18 AC3, FLOW-PLAN-001): the name always follows; the amount only when the template amount changed AND
+ * the entry still had the old template amount — a one-off amount for this month is never wiped by an edit.
  */
 export async function syncCurrentEntry(item: { _id: Types.ObjectId; groupId: Types.ObjectId } & DueFields & {
   name: string;
   amount: number;
   deletedAt: Date | null;
-}): Promise<void> {
+}, previousAmount?: number): Promise<void> {
   const month = currentMonth();
   const filter = { groupId: item.groupId, itemId: item._id, month, paidAt: null };
   if (item.deletedAt || !isDue(item, month)) {
     await RegularEntry.deleteOne(filter);
   } else {
-    await RegularEntry.updateOne(filter, { $set: { name: item.name, amount: item.amount } });
+    await RegularEntry.updateOne(filter, { $set: { name: item.name } });
+    if (previousAmount !== undefined && previousAmount !== item.amount) {
+      await RegularEntry.updateOne({ ...filter, amount: previousAmount }, { $set: { amount: item.amount } });
+    }
   }
 }
 

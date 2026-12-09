@@ -23,11 +23,12 @@ const adminSchema = new Schema<IAdmin>(
     mustChangePassword: { type: Boolean, default: false },
     failedAttempts: { type: Number, default: 0 },
     lockedUntil: { type: Date, default: null },
+    lockCount: { type: Number, default: 0 },
     tokenVersion: { type: Number, default: 0 },
   },
   {
     timestamps: true,
-    toJSON: toJsonOptionsWithout('passwordHash', 'failedAttempts', 'lockedUntil', 'tokenVersion'),
+    toJSON: toJsonOptionsWithout('passwordHash', 'failedAttempts', 'lockedUntil', 'lockCount', 'tokenVersion'),
   },
 );
 

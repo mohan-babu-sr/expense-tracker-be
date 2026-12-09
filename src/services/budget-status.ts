@@ -4,6 +4,7 @@ import { Expense } from '../models/expense.model';
 import { User, type UserDoc, type UserRole } from '../models/user.model';
 import { countedOnly, excludedCategoryOf } from './counted';
 import { monthRange } from './date-utils';
+import { round2 } from './money';
 
 export type BudgetLevel = 'ok' | 'warning' | 'danger';
 
@@ -36,7 +37,6 @@ export interface BudgetStatuses {
 /** id of the computed overall budget — it has no document any more (R15 AC3). */
 export const OVERALL_ID = 'overall';
 
-const round2 = (n: number) => Math.round(n * 100) / 100;
 const percentOf = (spent: number, budget: number) => Math.round((spent / budget) * 1000) / 10; // e.g. 92.5
 
 /** R8 AC3: ok < 80%, warning 80–100% (inclusive), danger > 100%. */

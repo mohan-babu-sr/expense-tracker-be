@@ -4,6 +4,7 @@ import { PushSubscription } from '../models/push-subscription.model';
 import { Upcoming } from '../models/upcoming.model';
 import { User, type UserDoc } from '../models/user.model';
 import { addDays, parseIsoDate, toIsoDate, todayIso } from './date-utils';
+import { round2 } from './money';
 import { claim, sendToUser, unclaim, type PushMessage } from './push';
 
 /**
@@ -85,7 +86,7 @@ export function reminderMessage(items: DueItem[]): PushMessage {
     const [i] = items;
     return { ...base, title: `${i.title} — ${daysLeftWords(i.daysLeft)}`, body: `${rupees(i.amount)} · ${i.category}` };
   }
-  const total = Math.round(items.reduce((s, i) => s + i.amount, 0) * 100) / 100;
+  const total = round2(items.reduce((s, i) => s + i.amount, 0));
   const shown = items.slice(0, 2).map((i) => `${i.title} (${daysLeftWords(i.daysLeft)})`);
   if (items.length > 2) shown.push(`+${items.length - 2} more`);
   const allOverdue = items.every((i) => i.daysLeft < 0);

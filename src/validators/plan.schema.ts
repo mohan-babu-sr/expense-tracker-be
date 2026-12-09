@@ -1,13 +1,20 @@
 import { z } from 'zod';
 import { todayIso } from '../services/date-utils';
 import { EXTRA_INCOME_SOURCES } from '../models/extra-income.model';
-import { amountSchema, isoDateSchema, monthSchema, optionalTextSchema } from './common.schema';
+import { amountSchema, isoDateSchema, monthSchema, objectIdSchema, optionalTextSchema } from './common.schema';
 
 /** `?month=YYYY-MM` (default: current month) — plan endpoints (design §12.4). */
 export const planQuerySchema = z.object({
   month: monthSchema.optional(),
 });
 export type PlanQuery = z.infer<typeof planQuerySchema>;
+
+/** GET /plan/salary-status?month=&userId= (v13.3, design §12.4) — default: this month, the signed-in member. */
+export const salaryStatusQuerySchema = z.object({
+  month: monthSchema.optional(),
+  userId: objectIdSchema.optional(),
+});
+export type SalaryStatusQuery = z.infer<typeof salaryStatusQuerySchema>;
 
 /** PUT /plan/salaries/:userId body — R17 AC1: ≥ 0 (0 = no income), at most 2 decimals. */
 export const salaryBodySchema = z.object({

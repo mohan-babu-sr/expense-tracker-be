@@ -6,7 +6,7 @@ import { PushSubscription } from '../models/push-subscription.model';
 import { User, type UserDoc } from '../models/user.model';
 import { getBudgetStatuses } from './budget-status';
 import { countedOnly, excludedCategoryOf, notCountedOnly } from './counted';
-import { addMonths, monthRange, todayIso } from './date-utils';
+import { MONTH_NAMES, addMonths, monthRange, todayIso } from './date-utils';
 import { isPlanMonth, monthPlan, planStartOf, round2, spentByMonth } from './plan';
 import { sendOnce, type PushMessage } from './push';
 import { rupees } from './upcoming-reminders';
@@ -85,8 +85,6 @@ export function recapMonthFor(today: string): string | null {
   return Number(today.slice(8, 10)) <= RECAP_LAST_DAY ? addMonths(today.slice(0, 7), -1) : null;
 }
 
-const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September',
-  'October', 'November', 'December'];
 
 /** "November recap" / "Spent ₹42,300 (↓8%) · Saved ₹18,000 · Top: Food" (R32 AC3). Missing parts are left out. */
 export function recapMessage(r: MonthRecap): PushMessage {

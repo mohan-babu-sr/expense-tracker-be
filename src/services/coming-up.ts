@@ -1,8 +1,8 @@
 import type { Types } from 'mongoose';
 import { Upcoming } from '../models/upcoming.model';
 import { addDays, parseIsoDate, todayIso } from './date-utils';
+import { round2 } from './money';
 
-const round2 = (n: number) => Math.round(n * 100) / 100;
 
 /** Open (not done, not deleted) items of a group due on or before today + 30 days — overdue included. */
 export const dueSoonFilter = (groupId: Types.ObjectId) => ({
