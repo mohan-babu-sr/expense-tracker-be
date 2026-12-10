@@ -13,6 +13,7 @@ import { env } from '../config/env';
 import { HttpError } from '../middleware/error-handler';
 import { monthRecap, recapMonthFor } from '../services/month-recap';
 import { round2 } from '../services/money';
+import { getInsights, getRunningTotals, getSetup } from '../services/insights';
 
 /**
  * GET /api/dashboard/recap — last month's recap while today is the 1st–7th (R32 AC2, design §18.7);
@@ -30,6 +31,22 @@ export async function getRecap(req: Request, res: Response): Promise<void> {
   res.json(recap);
 }
 
+/** GET /api/dashboard/insights?month= — R49 (v14.1, design §25.5): up to 3 lines, current month only. */
+export async function getDashboardInsights(req: Request, res: Response): Promise<void> {
+  const { month = currentMonth() } = req.query as DashboardQuery;
+  res.json({ items: await getInsights(groupIdOf(req), month) });
+}
+
+/** GET /api/dashboard/running?month= — R50: running totals of this month and the one before. */
+export async function getDashboardRunning(req: Request, res: Response): Promise<void> {
+  const { month = currentMonth() } = req.query as DashboardQuery;
+  res.json(await getRunningTotals(groupIdOf(req), month));
+}
+
+/** GET /api/me/setup — R52 AC2: which Get started steps are already done. */
+export async function getMySetup(req: Request, res: Response): Promise<void> {
+  res.json(await getSetup(groupIdOf(req), req.user!._id));
+}
 
 interface FacetResult {
   byMonth: { _id: string; amount: number; count: number }[];

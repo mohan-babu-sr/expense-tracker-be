@@ -29,6 +29,21 @@ export const expenseBodySchema = z.object({
 });
 export type ExpenseBody = z.infer<typeof expenseBodySchema>;
 
+/**
+ * POST /expenses and each Add several row (T204, 2026-12-10): a NEW expense needs a shop / merchant. PUT keeps
+ * expenseBodySchema (merchant optional) so expenses saved before this — and the table's quick edits on them — still
+ * save; the app's edit form asks for a shop anyway.
+ */
+export const newExpenseBodySchema = expenseBodySchema.extend({
+  merchant: z.preprocess(
+    (v) => (typeof v === 'string' ? v.trim() : v),
+    z
+      .string({ error: 'Shop is required' })
+      .min(1, 'Shop is required')
+      .max(50, 'Merchant must be at most 50 characters'),
+  ),
+});
+
 /** Common expense filters (design §2) — shared by list, export (T5) and totals. */
 export const expenseFilterSchema = z
   .object({
@@ -76,3 +91,67 @@ export const expenseListQuerySchema = z.intersection(
   }),
 );
 export type ExpenseListQuery = z.infer<typeof expenseListQuerySchema>;
+
+/** Add several (R55, design §25.8): at most this many rows in one batch. */
+export const BATCH_MAX_ROWS = 100;
+
+/**
+ * POST /expenses/batch (R55 AC6). Each row is checked with expenseBodySchema in the controller, so one bad row can
+ * be reported by its index instead of failing the whole body here. `skip`: row indexes to leave out (the user
+ * chose "Skip these" after the possible-duplicate list).
+ */
+export const expenseBatchSchema = z.object({
+  rows: z
+    .array(z.unknown())
+    .min(1, 'Add at least one expense')
+    .max(BATCH_MAX_ROWS, `At most ${BATCH_MAX_ROWS} expenses at once`),
+  allowDuplicates: z.boolean().optional(),
+  skip: z.array(z.number().int().min(0)).max(BATCH_MAX_ROWS).optional(),
+});
+export type ExpenseBatchBody = z.infer<typeof expenseBatchSchema>;
+
+/** Select many (R58, design §25.11): at most this many expenses in one change / delete. */
+export const BULK_MAX_IDS = 100;
+
+/** What "Change category / payment method / date" sets — one or more; paymentMethod null = none. */
+const bulkFieldsSchema = z
+  .object({
+    categoryId: objectIdSchema.optional(),
+    paymentMethod: z
+      .enum(PAYMENT_METHODS, { error: `Payment method must be one of ${PAYMENT_METHODS.join(', ')}` })
+      .nullable()
+      .optional(),
+    date: isoDateSchema.refine((d) => d <= todayIso(), { message: 'Date cannot be in the future' }).optional(),
+  })
+  .strict()
+  .refine((f) => Object.keys(f).length > 0, { message: 'Choose what to change' });
+export type ExpenseBulkFields = z.infer<typeof bulkFieldsSchema>;
+
+/**
+ * POST /expenses/bulk (R58 AC3–AC5). `ids` + `changes` (one change for all), or `items` (each its own earlier
+ * values — how Undo of a change puts things back). delete / restore take `ids`. `dryRun`: say what it would do to
+ * closed months, change nothing.
+ */
+export const expenseBulkSchema = z
+  .object({
+    action: z.enum(['update', 'delete', 'restore']),
+    ids: z.array(objectIdSchema).min(1, 'Select at least one expense').max(BULK_MAX_IDS, `At most ${BULK_MAX_IDS} expenses at once`).optional(),
+    changes: bulkFieldsSchema.optional(),
+    items: z
+      .array(z.object({ id: objectIdSchema, fields: bulkFieldsSchema }))
+      .min(1, 'Select at least one expense')
+      .max(BULK_MAX_IDS, `At most ${BULK_MAX_IDS} expenses at once`)
+      .optional(),
+    dryRun: z.boolean().optional(),
+  })
+  .superRefine((b, ctx) => {
+    const byItems = b.action === 'update' && !!b.items;
+    if (byItems ? b.ids || b.changes : !b.ids) {
+      ctx.addIssue({ code: 'custom', path: ['ids'], message: byItems ? 'Send ids + changes or items, not both' : 'Select at least one expense' });
+    }
+    if (b.action === 'update' && !byItems && !b.changes) ctx.addIssue({ code: 'custom', path: ['changes'], message: 'Choose what to change' });
+    if (b.action !== 'update' && (b.changes || b.items)) ctx.addIssue({ code: 'custom', path: ['changes'], message: 'Only a change has changes' });
+    const ids = b.items ? b.items.map((i) => i.id) : (b.ids ?? []);
+    if (new Set(ids).size !== ids.length) ctx.addIssue({ code: 'custom', path: ['ids'], message: 'An expense is listed twice' });
+  });
+export type ExpenseBulkBody = z.infer<typeof expenseBulkSchema>;

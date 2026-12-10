@@ -162,14 +162,23 @@ export async function salarySection(
 }
 
 /**
+ * R17 AC3: would an expense of this member in this month be refused for a missing salary? Only plan months, only
+ * members expected to have one (R17 AC6: former members / later joiners don't). v14.2: Add several (R55) asks this
+ * for every member + month of its rows and lists them all at once.
+ */
+export async function isSalaryMissing(groupId: Types.ObjectId, userId: string, month: string): Promise<boolean> {
+  if (!isPlanMonth(await planStartOf(groupId), month)) return false;
+  if (await Salary.exists({ groupId, month, userId })) return false;
+  return isSalaryExpected(groupId, userId, month);
+}
+
+/**
  * Salary gate (R17 AC3, design §12.3): an expense for `userId` dated `date` needs that member's salary for that
  * month — only for plan months. 409 `SALARY_REQUIRED` tells the client which member + month to ask for.
  */
 export async function assertSalaryEntered(groupId: Types.ObjectId, userId: string, date: Date): Promise<void> {
   const month = toIsoDate(date).slice(0, 7);
-  if (!isPlanMonth(await planStartOf(groupId), month)) return;
-  if (await Salary.exists({ groupId, month, userId })) return;
-  if (!(await isSalaryExpected(groupId, userId, month))) return; // R17 AC6: former members / later joiners
+  if (!(await isSalaryMissing(groupId, userId, month))) return;
 
   const user = await User.findById(userId, { name: 1 }).lean();
   const name = user?.name ?? 'This member';

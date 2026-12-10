@@ -35,6 +35,8 @@ export interface IExpense {
   userId: Types.ObjectId;
   /** null = active; set on delete so Undo can restore it (R4 AC2). */
   deletedAt: Date | null;
+  /** v14.2 (R55 AC7, design §25.8): added by Add several — that batch and who added it (its Undo). */
+  batch?: { id: Types.ObjectId; by: Types.ObjectId };
 }
 
 const expenseSchema = new Schema<IExpense>(
@@ -48,6 +50,10 @@ const expenseSchema = new Schema<IExpense>(
     paymentMethod: { type: String, enum: PAYMENT_METHODS },
     userId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     deletedAt: { type: Date, default: null },
+    batch: {
+      type: new Schema({ id: Schema.Types.ObjectId, by: Schema.Types.ObjectId }, { _id: false }),
+      default: undefined,
+    },
   },
   {
     timestamps: true,
@@ -57,6 +63,7 @@ const expenseSchema = new Schema<IExpense>(
         toJsonOptions.transform(doc, ret);
         if (ret.date instanceof Date) ret.date = toIsoDate(ret.date); // API sends YYYY-MM-DD
         delete ret.deletedAt; // internal: clients only ever see active expenses
+        delete ret.batch; // internal: only Add several's Undo uses it
         // R23 AC5 (v13.4, design §23.1): is the payer still an active member of THIS group?
         const user = ret.user as Record<string, unknown> | null | undefined;
         if (user && typeof user === 'object') {

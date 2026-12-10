@@ -17,6 +17,15 @@ interface NewExpenseFields {
   userId: string;
 }
 
+/** What the client shows about a possible duplicate (R30 AC2): "Priya added ₹1,200 · Swiggy today at 10:42". */
+export interface DuplicateMatchInfo {
+  userName: string;
+  amount: number;
+  merchant: string | null;
+  categoryName: string | null;
+  createdAt: string | null;
+}
+
 /**
  * Possible-duplicate check before ADDING an expense (R30, design §18.5). Not used for edits or Undo.
  *
@@ -25,9 +34,9 @@ interface NewExpenseFields {
  * - spent by ANOTHER member (two people recording one shared bill), or by the same member within the last
  *   10 minutes (an accidental second entry). My own ₹20 teas hours apart are not duplicates.
  *
- * Throws 409 `POSSIBLE_DUPLICATE` with the newest match, so the client can ask "Add anyway?".
+ * Returns the newest match, or null. v14.2: split from assertNotDuplicate so Add several (R55) can list every row.
  */
-export async function assertNotDuplicate(fields: NewExpenseFields): Promise<void> {
+export async function findDuplicate(fields: NewExpenseFields): Promise<DuplicateMatchInfo | null> {
   const merchant = fields.merchant?.trim();
   const match = await Expense.findOne({
     groupId: fields.groupId,
@@ -42,21 +51,27 @@ export async function assertNotDuplicate(fields: NewExpenseFields): Promise<void
   })
     .sort({ createdAt: -1 })
     .lean();
-  if (!match) return;
+  if (!match) return null;
 
   const [user, category] = await Promise.all([
     User.findById(match.userId, 'name').lean<{ name: string }>(),
     Category.findById(match.categoryId, 'name').lean<{ name: string }>(),
   ]);
-  const userName = user?.name ?? 'Someone';
-  throw new HttpError(409, `${userName} already added this expense`, undefined, {
+  return {
+    userName: user?.name ?? 'Someone',
+    amount: match.amount,
+    merchant: match.merchant ?? null,
+    categoryName: category?.name ?? null,
+    createdAt: (match as { createdAt?: Date }).createdAt?.toISOString() ?? null,
+  };
+}
+
+/** Throws 409 `POSSIBLE_DUPLICATE` with the newest match, so the client can ask "Add anyway?". */
+export async function assertNotDuplicate(fields: NewExpenseFields): Promise<void> {
+  const match = await findDuplicate(fields);
+  if (!match) return;
+  throw new HttpError(409, `${match.userName} already added this expense`, undefined, {
     code: 'POSSIBLE_DUPLICATE',
-    match: {
-      userName,
-      amount: match.amount,
-      merchant: match.merchant ?? null,
-      categoryName: category?.name ?? null,
-      createdAt: (match as { createdAt?: Date }).createdAt?.toISOString() ?? null,
-    },
+    match,
   });
 }

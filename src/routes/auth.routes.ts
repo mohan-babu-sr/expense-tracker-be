@@ -22,7 +22,8 @@ import {
 import { subscribe, testPush, unsubscribe, updateNotify } from '../controllers/push.controller';
 import { asyncHandler } from '../middleware/async-handler';
 import { objectIdParam } from '../middleware/object-id-param';
-import { requireAuth, requireUser } from '../middleware/auth';
+import { requireAuth, requireMember, requireUser } from '../middleware/auth';
+import { getMySetup } from '../controllers/dashboard.controller';
 import { validate } from '../middleware/validate';
 import {
   adminLoginSchema,
@@ -92,4 +93,6 @@ meRouter.delete('/push-subscriptions', validate(endpointBodySchema), asyncHandle
 meRouter.post('/push-subscriptions/test', pushLimiter, validate(endpointBodySchema), asyncHandler(testPush));
 meRouter.put('/notify', validate(notifySchema), asyncHandler(updateNotify));
 // Personal preferences — Safe to spend and upcoming payments (R43 AC2, v12).
+// Get started checklist (R52 AC2, v14.1): group data, so an active member only.
+meRouter.get('/setup', requireMember, asyncHandler(getMySetup));
 meRouter.put('/prefs', validate(prefsSchema), asyncHandler(updatePrefs));

@@ -7,7 +7,7 @@ import type { ICategory } from '../models/category.model';
 import { EXPENSE_POPULATE, Expense, PAYMENT_METHOD_LABELS, type IExpense } from '../models/expense.model';
 import { User } from '../models/user.model';
 import { toCsv } from '../services/csv';
-import { parseIsoDate, toIsoDate, todayIso } from '../services/date-utils';
+import { addDays, parseIsoDate, toIsoDate, todayIso } from '../services/date-utils';
 import { buildExpenseFilter, escapeRegex } from '../services/filter-builder';
 import { budgetAlertsAfterResponse } from '../services/budget-alerts';
 import { assertNotDuplicate } from '../services/duplicates';
@@ -158,11 +158,18 @@ export async function listMerchants(req: Request, res: Response): Promise<void> 
   res.json(rows.map((r) => r.name));
 }
 
+/** R54 AC1 / R53 AC1: "most used" looks back this far, and the Recent row holds this many. */
+const RECENT_CATEGORY_DAYS = 60;
+const RECENT_CATEGORY_LIMIT = 8;
+
 /**
  * GET /api/expenses/hints?merchant=Swiggy (R33 AC1–AC2, design §19.2) — what the Add form can fill in:
  * - `categoryId`: category of the group's LATEST active expense with that merchant (case-insensitive, trimmed);
  * - `paymentMethod`: MY latest expense that has a payment method.
  * Both null when there's nothing to go on.
+ * - `recentCategoryIds` (v14.2, R54 AC1, design §25.7): MY most used categories over the last 60 days, most used
+ *   first, at most 8 — the picker's Recent row and Quick Add's chips. Deleted categories never appear (deleting one
+ *   moves its expenses to "Other").
  */
 export async function getHints(req: Request, res: Response): Promise<void> {
   const { merchant } = req.query as HintsQuery;
@@ -174,7 +181,8 @@ export async function getHints(req: Request, res: Response): Promise<void> {
     deletedAt: null,
     merchant: new RegExp(`^\\s*${escapeRegex(merchant ?? '')}\\s*$`, 'i'),
   };
-  const [byMerchant, mine] = await Promise.all([
+  const since = addDays(parseIsoDate(todayIso()), -RECENT_CATEGORY_DAYS);
+  const [byMerchant, mine, recent] = await Promise.all([
     merchant
       ? Expense.findOne(sameMerchant, 'categoryId')
           .sort(latest)
@@ -186,8 +194,18 @@ export async function getHints(req: Request, res: Response): Promise<void> {
     )
       .sort(latest)
       .lean<{ paymentMethod: string }>(),
+    Expense.aggregate<{ _id: Types.ObjectId }>([
+      { $match: { groupId, userId: req.user!._id, deletedAt: null, date: { $gte: since } } },
+      { $group: { _id: '$categoryId', count: { $sum: 1 }, last: { $max: '$date' } } },
+      { $sort: { count: -1, last: -1, _id: 1 } }, // ties: the one used most recently first
+      { $limit: RECENT_CATEGORY_LIMIT },
+    ]),
   ]);
-  res.json({ categoryId: byMerchant?.categoryId?.toString() ?? null, paymentMethod: mine?.paymentMethod ?? null });
+  res.json({
+    categoryId: byMerchant?.categoryId?.toString() ?? null,
+    paymentMethod: mine?.paymentMethod ?? null,
+    recentCategoryIds: recent.map((r) => r._id.toString()),
+  });
 }
 
 /**
