@@ -4,11 +4,17 @@ import { ipKeyGenerator, rateLimit } from 'express-rate-limit';
 import {
   adminLogin,
   changePin,
+  emailStart,
+  emailVerify,
+  forgotPin,
   login,
   logout,
   logoutAll,
   me,
-  register,
+  registerOutdated,
+  registerStart,
+  registerVerify,
+  resetPinByCode,
   updateMe,
   updatePrefs,
   verifyPin,
@@ -28,10 +34,15 @@ import { validate } from '../middleware/validate';
 import {
   adminLoginSchema,
   changePinSchema,
+  emailStartSchema,
+  emailVerifySchema,
+  forgotPinSchema,
   loginSchema,
   normalizeMobile,
   prefsSchema,
-  registerSchema,
+  registerStartSchema,
+  registerVerifySchema,
+  resetPinByCodeSchema,
   updateMeSchema,
   verifyPinSchema,
 } from '../validators/auth.schema';
@@ -39,12 +50,24 @@ import { endpointBodySchema, notifySchema, subscribeSchema } from '../validators
 import { authenticationVerifySchema, emptySchema } from '../validators/webauthn.schema';
 import { pushLimiter } from './push.routes';
 
-/** The account a sign-in / register request is about: normalized mobile, or the admin username. */
+/**
+ * The account a sign-in / register request is about: normalized mobile, the email (register/verify, R61), or the
+ * admin username.
+ */
 function accountOf(req: Request): string {
-  const body = (req.body ?? {}) as { mobile?: unknown; username?: unknown };
+  const body = (req.body ?? {}) as { mobile?: unknown; email?: unknown; account?: unknown; username?: unknown };
   if (typeof body.mobile === 'string') return normalizeMobile(body.mobile);
+  if (typeof body.account === 'string') return `account:${normalizeMobile(body.account.trim().toLowerCase())}`; // reset-pin
+  if (typeof body.email === 'string') return `email:${body.email.trim().toLowerCase()}`;
   if (typeof body.username === 'string') return `admin:${body.username.trim().toLowerCase()}`;
   return '';
+}
+
+/** The address (or account) a request may send an email to (R61, design §27.4). */
+function emailTargetOf(req: Request): string {
+  const body = (req.body ?? {}) as { email?: unknown; account?: unknown };
+  const target = typeof body.email === 'string' ? body.email : typeof body.account === 'string' ? body.account : '';
+  return target.trim().toLowerCase();
 }
 
 /**
@@ -64,9 +87,30 @@ export const signInLimiter = rateLimit({
   message: { message: 'Too many attempts. Please wait 15 minutes and try again.' },
 });
 
+/**
+ * Limit on requests that may send an email (R61, design §27.4): 10 per 15 minutes per IP + target address. Counts
+ * EVERY request (not only failures), because each one may send an email and use up the free daily quota. Keyed by
+ * address too for the same reason as `signInLimiter`: all browsers reach Render through a few Vercel IPs.
+ * The per-address (5 a day) and daily (250) limits in services/email-code.ts + mailer.ts are the real caps.
+ */
+export const emailLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 10,
+  keyGenerator: (req) => `${ipKeyGenerator(req.ip ?? '')}|${emailTargetOf(req)}`,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  message: { message: 'Too many attempts. Please wait 15 minutes and try again.' },
+});
+
 export const authRouter = Router();
 
-authRouter.post('/register', signInLimiter, validate(registerSchema), asyncHandler(register));
+// R61 (v15.0): sign-up in two steps with an email code; the old one-step endpoint only asks old apps to reload.
+authRouter.post('/register', registerOutdated);
+authRouter.post('/register/start', signInLimiter, emailLimiter, validate(registerStartSchema), asyncHandler(registerStart));
+authRouter.post('/register/verify', signInLimiter, validate(registerVerifySchema), asyncHandler(registerVerify));
+// R61 AC5: Forgot PIN by email code.
+authRouter.post('/forgot-pin', emailLimiter, validate(forgotPinSchema), asyncHandler(forgotPin));
+authRouter.post('/reset-pin', signInLimiter, validate(resetPinByCodeSchema), asyncHandler(resetPinByCode));
 authRouter.post('/login', signInLimiter, validate(loginSchema), asyncHandler(login));
 authRouter.post('/admin/login', signInLimiter, validate(adminLoginSchema), asyncHandler(adminLogin));
 authRouter.post('/logout', asyncHandler(logout));
@@ -82,6 +126,9 @@ meRouter.use(requireAuth, requireUser);
 meRouter.put('/', validate(updateMeSchema), asyncHandler(updateMe));
 meRouter.put('/pin', validate(changePinSchema), asyncHandler(changePin));
 meRouter.post('/verify-pin', validate(verifyPinSchema), asyncHandler(verifyPin));
+// Email for PIN reset (R61 AC7, design §27.4).
+meRouter.post('/email/start', emailLimiter, validate(emailStartSchema), asyncHandler(emailStart));
+meRouter.post('/email/verify', validate(emailVerifySchema), asyncHandler(emailVerify));
 // Fingerprint / Face ID devices and the salary unlock (R26 AC3–AC4, R27 — design §15.3).
 meRouter.get('/passkeys', asyncHandler(listPasskeys));
 meRouter.delete('/passkeys/:id', asyncHandler(deletePasskey));

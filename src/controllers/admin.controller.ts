@@ -4,6 +4,7 @@ import { HttpError } from '../middleware/error-handler';
 import { Admin } from '../models/admin.model';
 import { Group } from '../models/group.model';
 import { MonthNote } from '../models/month-note.model';
+import { EmailCode } from '../models/email-code.model';
 import { Passkey } from '../models/passkey.model';
 import { User, type IUser, type UserDoc } from '../models/user.model';
 import { escapeRegex } from '../services/filter-builder';
@@ -144,7 +145,7 @@ export async function listUsers(req: Request, res: Response): Promise<void> {
   if (status) filter.status = status;
   if (q) {
     const regex = new RegExp(escapeRegex(q), 'i');
-    filter.$or = [{ name: regex }, { mobile: regex }];
+    filter.$or = [{ name: regex }, { mobile: regex }, { email: regex }]; // R61 AC9: email too
   }
   const users = await User.find(filter).sort({ name: 1 });
   res.json(await withGroups(users));
@@ -214,6 +215,19 @@ export async function resetUserPin(req: Request, res: Response): Promise<void> {
   user.lockCount = 0; // R13 AC3 v13.2: a reset starts the lock count again
   user.tokenVersion += 1;
   await user.save();
+  res.status(204).end();
+}
+
+/**
+ * DELETE /api/admin/users/:id/email — R61 AC9: for a user who lost their mailbox, so they can add a new address.
+ * Pending codes for this user stop working. Sessions are untouched (nothing about signing in changed).
+ */
+export async function removeUserEmail(req: Request, res: Response): Promise<void> {
+  const user = await findUserOr404(req);
+  user.email = null;
+  user.emailVerifiedAt = null;
+  await user.save();
+  await EmailCode.deleteMany({ userId: user._id });
   res.status(204).end();
 }
 

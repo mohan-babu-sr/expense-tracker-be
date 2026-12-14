@@ -61,6 +61,13 @@ export interface IUser extends Lockable {
    * from this month on. null = account from before v13.4 → `createdAt` is used.
    */
   joinedAt: Date | null;
+  /**
+   * Verified email for "Forgot PIN" (R61, design §27.2). Only ever set after the right email code, so there is no
+   * separate "verified" flag. Lower case. null = none (every account from before v15.0, until they add one).
+   */
+  email: string | null;
+  /** When `email` was verified (R61). */
+  emailVerifiedAt: Date | null;
 }
 
 export type UserDoc = HydratedDocument<IUser>;
@@ -88,6 +95,8 @@ const userSchema = new Schema<IUser>(
       safeToSpend: { type: String, enum: SAFE_TO_SPEND_MODES, default: 'ignore' },
     },
     joinedAt: { type: Date, default: null },
+    email: { type: String, default: null, trim: true, lowercase: true, maxlength: 254 },
+    emailVerifiedAt: { type: Date, default: null },
   },
   {
     timestamps: true,
@@ -96,5 +105,7 @@ const userSchema = new Schema<IUser>(
 );
 
 userSchema.index({ groupId: 1, status: 1 }); // members / pending list of a group
+// R61 AC4: one account per email. Partial — most accounts have no email (null), and those must not clash.
+userSchema.index({ email: 1 }, { unique: true, partialFilterExpression: { email: { $type: 'string' } } });
 
 export const User = model<IUser>('User', userSchema);

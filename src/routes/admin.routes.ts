@@ -10,6 +10,7 @@ import {
   listGroups,
   listUsers,
   rejectUser,
+  removeUserEmail,
   removeUserPasskeys,
   resetUserPin,
 } from '../controllers/admin.controller';
@@ -55,3 +56,4 @@ adminRouter.post('/users/:id/reject', asyncHandler(rejectUser));
 adminRouter.post('/users/:id/disable', asyncHandler(disableUser));
 adminRouter.post('/users/:id/enable', asyncHandler(enableUser));
 adminRouter.delete('/users/:id/passkeys', asyncHandler(removeUserPasskeys)); // R26 AC9
+adminRouter.delete('/users/:id/email', asyncHandler(removeUserEmail)); // R61 AC9

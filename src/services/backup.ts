@@ -1,6 +1,8 @@
 import { gzipSync } from 'node:zlib';
 import mongoose from 'mongoose';
 import { Admin } from '../models/admin.model';
+import { EmailCode } from '../models/email-code.model';
+import { MailLog } from '../models/mail-log.model';
 import { Passkey } from '../models/passkey.model';
 import { PushLog } from '../models/push-log.model';
 import { PushSubscription } from '../models/push-subscription.model';
@@ -20,7 +22,7 @@ export const BACKUP_VERSION = 1;
  * Names come from the models, so a renamed collection can't silently slip into the file.
  */
 export const EXCLUDED_COLLECTIONS: ReadonlySet<string> = new Set(
-  [Admin, Passkey, WebauthnChallenge, PushSubscription, PushLog].map((m) => m.collection.collectionName),
+  [Admin, Passkey, WebauthnChallenge, PushSubscription, PushLog, EmailCode, MailLog].map((m) => m.collection.collectionName),
 );
 
 /** Per-user secrets / counters removed from every user document (a short PIN's bcrypt hash is brute-forceable). */

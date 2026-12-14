@@ -52,6 +52,59 @@ export const registerSchema = z.object({
 });
 export type RegisterBody = z.infer<typeof registerSchema>;
 
+/** R61: an email address — trimmed, lower case (one account per address however it's typed). */
+export const email = z
+  .string({ error: 'Email is required' })
+  .trim()
+  .toLowerCase()
+  .max(254, 'Email must be at most 254 characters')
+  .pipe(z.email('Enter a valid email address'));
+
+/** R61 AC2: the 6-digit email code. */
+export const emailCode = z.string({ error: 'Enter the 6-digit code' }).trim().regex(/^\d{6}$/, 'Enter the 6-digit code');
+
+/** POST /auth/register/start (R61 AC4) — today's register form + email. */
+export const registerStartSchema = registerSchema.extend({ email });
+export type RegisterStartBody = z.infer<typeof registerStartSchema>;
+
+/**
+ * R61 AC5: "mobile number or email" in one field. 10 digits after normalizing → a mobile number, else it must be an
+ * email address.
+ */
+export const account = z
+  .string({ error: 'Enter your mobile number or email' })
+  .trim()
+  .min(1, 'Enter your mobile number or email')
+  .max(254, 'Enter a 10-digit mobile number or an email address')
+  .transform((value, ctx): { mobile: string } | { email: string } => {
+    const asMobile = normalizeMobile(value);
+    if (MOBILE_PATTERN.test(asMobile)) return { mobile: asMobile };
+    const asEmail = email.safeParse(value);
+    if (asEmail.success) return { email: asEmail.data };
+    ctx.addIssue({ code: 'custom', message: 'Enter a 10-digit mobile number or an email address' });
+    return z.NEVER;
+  });
+
+/** POST /auth/forgot-pin (R61 AC5 step 1). */
+export const forgotPinSchema = z.object({ account });
+export type ForgotPinBody = z.infer<typeof forgotPinSchema>;
+
+/** POST /auth/reset-pin (R61 AC5 step 2). */
+export const resetPinByCodeSchema = z.object({ account, code: emailCode, newPin });
+export type ResetPinByCodeBody = z.infer<typeof resetPinByCodeSchema>;
+
+/** POST /me/email/start (R61 AC7) — current PIN first, then the new address. */
+export const emailStartSchema = z.strictObject({ pin: enteredSecret, email });
+export type EmailStartBody = z.infer<typeof emailStartSchema>;
+
+/** POST /me/email/verify (R61 AC7). */
+export const emailVerifySchema = z.strictObject({ code: emailCode });
+export type EmailVerifyBody = z.infer<typeof emailVerifySchema>;
+
+/** POST /auth/register/verify (R61 AC4). */
+export const registerVerifySchema = z.object({ email, code: emailCode });
+export type RegisterVerifyBody = z.infer<typeof registerVerifySchema>;
+
 /** POST /auth/login (R13 AC3). */
 export const loginSchema = z.object({ mobile, pin: enteredSecret });
 export type LoginBody = z.infer<typeof loginSchema>;

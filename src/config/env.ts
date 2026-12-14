@@ -4,6 +4,9 @@ import { z } from 'zod';
 /** Database names allowed by MongoDB Atlas for our use: letters, digits, `_` and `-`. */
 export const DB_NAME_PATTERN = /^[A-Za-z0-9_-]{1,38}$/;
 
+/** An empty `KEY=` line in .env (as copied from .env.example) means "not set", so defaults still apply. */
+const blankAsUnset = (v: unknown): unknown => (typeof v === 'string' && v.trim() === '' ? undefined : v);
+
 /**
  * Validated environment variables (design §3, §8.1, NFR4).
  * Fails fast at start-up with a clear message instead of a confusing error later.
@@ -74,6 +77,31 @@ const envSchema = z.object({
     .enum(['0', '1', 'true', 'false'])
     .optional()
     .transform((v) => v === '1' || v === 'true'),
+  /**
+   * Email codes (R61, design §27.3) through Brevo's free plan, over HTTPS (Render's free plan blocks SMTP).
+   * BREVO_API_KEY is a secret (NFR4). MAIL_FROM_EMAIL = the sender address verified in Brevo.
+   * Production must set both (checked below); locally, without them, codes are printed to the console.
+   */
+  BREVO_API_KEY: z.preprocess(
+    blankAsUnset,
+    z.string().trim().min(20, 'BREVO_API_KEY looks too short').optional(),
+  ),
+  MAIL_FROM_EMAIL: z.preprocess(
+    blankAsUnset,
+    z.email('MAIL_FROM_EMAIL must be an email address').optional(),
+  ),
+  MAIL_FROM_NAME: z.preprocess(blankAsUnset, z.string().trim().min(1).max(70).default('Expense Tracker')),
+  /** R61 AC3: stay under Brevo's free ~300 emails a day. */
+  MAIL_DAILY_LIMIT: z.preprocess(blankAsUnset, z.coerce.number().int().min(1).max(10_000).default(250)),
+  /** Tests only: append each email as a JSON line to MAIL_OUTBOX_FILE instead of sending it (design §27.6). */
+  MAIL_DRY_RUN: z.preprocess(
+    blankAsUnset,
+    z
+      .enum(['0', '1', 'true', 'false'])
+      .optional()
+      .transform((v) => v === '1' || v === 'true'),
+  ),
+  MAIL_OUTBOX_FILE: z.preprocess(blankAsUnset, z.string().trim().min(1).optional()),
 });
 
 const PUSH_KEYS = ['VAPID_PUBLIC_KEY', 'VAPID_PRIVATE_KEY', 'PUSH_CRON_KEY'] as const;
@@ -83,6 +111,12 @@ const parsed = envSchema
     // Half-configured push is always a mistake (e.g. public key without its private key).
     if (!!v.VAPID_PUBLIC_KEY !== !!v.VAPID_PRIVATE_KEY) {
       ctx.addIssue({ code: 'custom', path: ['VAPID_PRIVATE_KEY'], message: 'set both VAPID keys or neither' });
+    }
+    if (v.BREVO_API_KEY && !v.MAIL_FROM_EMAIL) {
+      ctx.addIssue({ code: 'custom', path: ['MAIL_FROM_EMAIL'], message: 'MAIL_FROM_EMAIL is required with BREVO_API_KEY' });
+    }
+    if (v.MAIL_DRY_RUN && !v.MAIL_OUTBOX_FILE) {
+      ctx.addIssue({ code: 'custom', path: ['MAIL_OUTBOX_FILE'], message: 'MAIL_OUTBOX_FILE is required with MAIL_DRY_RUN' });
     }
     if (v.NODE_ENV !== 'production') return;
     for (const key of ['WEBAUTHN_RP_ID', 'WEBAUTHN_ORIGINS'] as const) {
@@ -97,6 +131,14 @@ const parsed = envSchema
     }
     if (v.PUSH_DRY_RUN) {
       ctx.addIssue({ code: 'custom', path: ['PUSH_DRY_RUN'], message: 'PUSH_DRY_RUN is for tests only' });
+    }
+    for (const key of ['BREVO_API_KEY', 'MAIL_FROM_EMAIL'] as const) {
+      if (!v[key]) {
+        ctx.addIssue({ code: 'custom', path: [key], message: `${key} is required in production (design §27.4)` });
+      }
+    }
+    if (v.MAIL_DRY_RUN) {
+      ctx.addIssue({ code: 'custom', path: ['MAIL_DRY_RUN'], message: 'MAIL_DRY_RUN is for tests only' });
     }
   })
   .transform((v) => ({

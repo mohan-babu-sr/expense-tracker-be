@@ -7,7 +7,7 @@ import { seedCategoriesForGroup } from './seed';
 
 export type GroupDoc = HydratedDocument<IGroup>;
 
-const codeTaken = () =>
+export const codeTaken = () =>
   new HttpError(409, 'This group code is already used', { 'group.code': 'This code is already used' });
 
 /**
