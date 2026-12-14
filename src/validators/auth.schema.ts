@@ -105,6 +105,14 @@ export type EmailVerifyBody = z.infer<typeof emailVerifySchema>;
 export const registerVerifySchema = z.object({ email, code: emailCode });
 export type RegisterVerifyBody = z.infer<typeof registerVerifySchema>;
 
+/** POST /auth/sign-in/email/start (R63 AC2). */
+export const signInEmailStartSchema = z.strictObject({ email });
+export type SignInEmailStartBody = z.infer<typeof signInEmailStartSchema>;
+
+/** POST /auth/sign-in/email/verify (R63 AC2). */
+export const signInEmailVerifySchema = z.strictObject({ email, code: emailCode });
+export type SignInEmailVerifyBody = z.infer<typeof signInEmailVerifySchema>;
+
 /** POST /auth/login (R13 AC3). */
 export const loginSchema = z.object({ mobile, pin: enteredSecret });
 export type LoginBody = z.infer<typeof loginSchema>;

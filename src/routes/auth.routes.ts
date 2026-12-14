@@ -18,6 +18,8 @@ import {
   updateMe,
   updatePrefs,
   verifyPin,
+  signInEmailStart,
+  signInEmailVerify,
 } from '../controllers/auth.controller';
 import {
   deletePasskey,
@@ -45,6 +47,8 @@ import {
   resetPinByCodeSchema,
   updateMeSchema,
   verifyPinSchema,
+  signInEmailStartSchema,
+  signInEmailVerifySchema,
 } from '../validators/auth.schema';
 import { endpointBodySchema, notifySchema, subscribeSchema } from '../validators/push.schema';
 import { authenticationVerifySchema, emptySchema } from '../validators/webauthn.schema';
@@ -112,6 +116,9 @@ authRouter.post('/register/verify', signInLimiter, validate(registerVerifySchema
 authRouter.post('/forgot-pin', emailLimiter, validate(forgotPinSchema), asyncHandler(forgotPin));
 authRouter.post('/reset-pin', signInLimiter, validate(resetPinByCodeSchema), asyncHandler(resetPinByCode));
 authRouter.post('/login', signInLimiter, validate(loginSchema), asyncHandler(login));
+// R63 (v15.2): sign in with an email code instead of the PIN.
+authRouter.post('/sign-in/email/start', emailLimiter, validate(signInEmailStartSchema), asyncHandler(signInEmailStart));
+authRouter.post('/sign-in/email/verify', signInLimiter, validate(signInEmailVerifySchema), asyncHandler(signInEmailVerify));
 authRouter.post('/admin/login', signInLimiter, validate(adminLoginSchema), asyncHandler(adminLogin));
 authRouter.post('/logout', asyncHandler(logout));
 // R13 AC1a: needs a valid session (it changes the account). Pending users and the admin may use it too.

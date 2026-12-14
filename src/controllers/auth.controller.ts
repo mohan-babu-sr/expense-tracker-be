@@ -29,6 +29,8 @@ import type {
   ResetPinByCodeBody,
   UpdateMeBody,
   VerifyPinBody,
+  SignInEmailStartBody,
+  SignInEmailVerifyBody,
 } from '../validators/auth.schema';
 
 /** `Me` — what the client needs after sign-in / on start-up (design §8.3 GET /auth/me). */
@@ -341,6 +343,39 @@ export async function resetPinByCode(req: Request, res: Response): Promise<void>
   startUserSession(res, user); // …except this one, which gets a fresh cookie
 
   await sendMail(pinResetNotice(user.email), { required: false }); // R61 AC6 — never blocks the reset
+  res.json(await userMe(user, await Group.findById(user.groupId)));
+}
+
+/**
+ * POST /api/auth/sign-in/email/start — R63 AC2. Always 202 with an empty body (reveals nothing, like Forgot PIN): a
+ * code goes out only to an existing, not disabled account with that email. "Too soon" / "too many today" are applied
+ * silently; only "the app can't send emails" (503) is shown.
+ */
+export async function signInEmailStart(req: Request, res: Response): Promise<void> {
+  const { email } = req.body as SignInEmailStartBody;
+  const user = await User.findOne({ email });
+  if (user && user.status !== 'disabled') {
+    try {
+      await issueCode('sign-in', email, { userId: user._id });
+    } catch (err) {
+      if (!(err instanceof HttpError && err.status === 429)) throw err;
+    }
+  }
+  res.status(202).json({});
+}
+
+/**
+ * POST /api/auth/sign-in/email/verify — R63 AC2–AC3. The right code signs this device in. Nothing about the PIN
+ * changes (count, lock, tokenVersion) and other devices stay signed in — a locked PIN is exactly when this is needed.
+ * Unknown / disabled account, or a code sent for another account → the same answer as a wrong code.
+ */
+export async function signInEmailVerify(req: Request, res: Response): Promise<void> {
+  const { email, code } = req.body as SignInEmailVerifyBody;
+  const user = await User.findOne({ email });
+  if (!user || user.status === 'disabled') throw wrongCodeError();
+  const used = await checkCode({ purpose: 'sign-in', email }, code);
+  if (!used.userId?.equals(user._id)) throw wrongCodeError();
+  startUserSession(res, user);
   res.json(await userMe(user, await Group.findById(user.groupId)));
 }
 

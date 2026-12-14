@@ -1,7 +1,7 @@
 import { HydratedDocument, Schema, Types, model } from 'mongoose';
 
 /** What a code is for (R61, design §27.2). */
-export const EMAIL_CODE_PURPOSES = ['register', 'reset', 'email-change'] as const;
+export const EMAIL_CODE_PURPOSES = ['register', 'reset', 'email-change', 'sign-in'] as const; // v15.2: + sign-in (R63)
 export type EmailCodePurpose = (typeof EMAIL_CODE_PURPOSES)[number];
 
 /** How long a code works (R61 AC2). */

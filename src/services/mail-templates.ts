@@ -12,6 +12,7 @@ const WHY: Record<EmailCodePurpose, string> = {
   register: 'to finish creating your account',
   reset: 'to reset your PIN',
   'email-change': 'to confirm this email address',
+  'sign-in': 'to sign in', // R63 (v15.2)
 };
 
 /** `nandhini@gmail.com` → `n***@gmail.com` — shown in notices and logs instead of the full address. */
