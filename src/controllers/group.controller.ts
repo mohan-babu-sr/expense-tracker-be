@@ -5,6 +5,7 @@ import { Group } from '../models/group.model';
 import { Passkey } from '../models/passkey.model';
 import { User } from '../models/user.model';
 import { notCountedFieldsOf } from '../services/counted';
+import { maskMobile } from '../services/mask';
 import { removeSubscriptionsOf } from '../services/push';
 import type { GroupSettingsBody } from '../validators/group.schema';
 
@@ -20,8 +21,16 @@ export async function getCurrentGroup(req: Request, res: Response): Promise<void
   ]);
   if (!group) throw new HttpError(404, 'Group not found');
 
-  // Only what members need to see about each other.
-  const summary = (u: (typeof users)[number]) => ({ id: u.id as string, name: u.name, mobile: u.mobile, role: u.role });
+  // Only what members need to see about each other. v16.9 (R74 AC7, design §34.8): the owner sees every full
+  // number (they approve join requests); a member sees their own in full and the others' last 5 digits.
+  const me = req.user!;
+  const canSeeFull = (u: (typeof users)[number]) => me.role === 'owner' || String(u._id) === String(me._id);
+  const summary = (u: (typeof users)[number]) => ({
+    id: u.id as string,
+    name: u.name,
+    mobile: canSeeFull(u) ? u.mobile : maskMobile(u.mobile),
+    role: u.role,
+  });
   res.json({
     id: group.id as string,
     name: group.name,
