@@ -12,6 +12,7 @@ import { notCountedFieldsOf } from '../services/counted';
 import { checkCode, issueCode, wrongCodeError } from '../services/email-code';
 import { emailChangedNotice, pinResetNotice } from '../services/mail-templates';
 import { sendMail } from '../services/mailer';
+import { notifyJoinRequest } from '../services/join-alerts';
 import { codeTaken, createGroup, findGroupByCode, removeGroup, type GroupDoc } from '../services/group.service';
 import { verifySecretWithLockout } from '../services/lockout';
 import { hashSecret } from '../services/secret';
@@ -171,6 +172,7 @@ export async function registerVerify(req: Request, res: Response): Promise<void>
     throw err;
   }
 
+  if (!isCreate) notifyJoinRequest(group, user); // R77 AC7: owners hear about it at once (fire and forget)
   startUserSession(res, user);
   res.status(201).json(await userMe(user, group));
 }

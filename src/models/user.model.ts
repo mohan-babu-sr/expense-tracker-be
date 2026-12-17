@@ -30,6 +30,8 @@ export interface NotifyPrefs {
   budget: boolean;
   /** Month recap on the 1st (R32 AC3, v10). Mongoose default → on for existing users. */
   recap: boolean;
+  /** v17.2 (R77 AC7): owners — someone asks to join the group. Only owners are ever sent it. */
+  join: boolean;
 }
 
 /** Safe to spend and upcoming payments (R43 AC2, design §21.6): ignore them / show a separate line / subtract them. */
@@ -90,6 +92,7 @@ const userSchema = new Schema<IUser>(
       daysBefore: { type: Number, enum: NOTIFY_DAYS_BEFORE, default: 3 },
       budget: { type: Boolean, default: true },
       recap: { type: Boolean, default: true }, // R32 (v10): month recap
+      join: { type: Boolean, default: true }, // R77 AC7 (v17.2): join requests, owners only
     },
     prefs: {
       safeToSpend: { type: String, enum: SAFE_TO_SPEND_MODES, default: 'ignore' },

@@ -102,6 +102,8 @@ const envSchema = z.object({
       .transform((v) => v === '1' || v === 'true'),
   ),
   MAIL_OUTBOX_FILE: z.preprocess(blankAsUnset, z.string().trim().min(1).optional()),
+  /** Tests only (v17.2, design §37.4): with PUSH_DRY_RUN, each push is appended here as a JSON line for QA to read. */
+  PUSH_OUTBOX_FILE: z.preprocess(blankAsUnset, z.string().trim().min(1).optional()),
 });
 
 const PUSH_KEYS = ['VAPID_PUBLIC_KEY', 'VAPID_PRIVATE_KEY', 'PUSH_CRON_KEY'] as const;
@@ -118,6 +120,9 @@ const parsed = envSchema
     if (v.MAIL_DRY_RUN && !v.MAIL_OUTBOX_FILE) {
       ctx.addIssue({ code: 'custom', path: ['MAIL_OUTBOX_FILE'], message: 'MAIL_OUTBOX_FILE is required with MAIL_DRY_RUN' });
     }
+    if (v.PUSH_DRY_RUN && !v.PUSH_OUTBOX_FILE) {
+      ctx.addIssue({ code: 'custom', path: ['PUSH_OUTBOX_FILE'], message: 'PUSH_OUTBOX_FILE is required with PUSH_DRY_RUN' });
+    }
     if (v.NODE_ENV !== 'production') return;
     for (const key of ['WEBAUTHN_RP_ID', 'WEBAUTHN_ORIGINS'] as const) {
       if (!v[key]?.length) {
@@ -131,6 +136,9 @@ const parsed = envSchema
     }
     if (v.PUSH_DRY_RUN) {
       ctx.addIssue({ code: 'custom', path: ['PUSH_DRY_RUN'], message: 'PUSH_DRY_RUN is for tests only' });
+    }
+    if (v.PUSH_OUTBOX_FILE) {
+      ctx.addIssue({ code: 'custom', path: ['PUSH_OUTBOX_FILE'], message: 'PUSH_OUTBOX_FILE is for tests only' });
     }
     for (const key of ['BREVO_API_KEY', 'MAIL_FROM_EMAIL'] as const) {
       if (!v[key]) {

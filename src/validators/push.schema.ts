@@ -43,6 +43,8 @@ export const notifySchema = z.strictObject({
   budget: z.boolean(),
   // R32 (v10). Optional: an installed app that hasn't updated yet sends only the three fields above.
   recap: z.boolean().optional(),
+  // R77 AC7 (v17.2): optional for the same reason; a member may send it, it only matters for owners.
+  join: z.boolean().optional(),
 });
 export type NotifyBody = z.infer<typeof notifySchema>;
 

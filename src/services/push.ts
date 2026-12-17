@@ -1,3 +1,5 @@
+import { appendFileSync, mkdirSync } from 'node:fs';
+import path from 'node:path';
 import type { Types } from 'mongoose';
 import webpush, { WebPushError } from 'web-push';
 import { env } from '../config/env';
@@ -39,17 +41,15 @@ export interface DryRunRecord extends PushMessage {
   devices: number;
 }
 
-const dryRunLog: DryRunRecord[] = [];
-
-/** Dry run: keep the record in memory and print it, so a test script can read the test server's output. */
+/**
+ * Dry run: print the record and append it as one JSON line to PUSH_OUTBOX_FILE (v17.2, design §37.4) — QA reads
+ * that file the way it reads the mail outbox. Sync on purpose: test-only, and the order of lines stays exact.
+ */
 function recordDryRun(record: DryRunRecord): void {
-  dryRunLog.push(record);
   console.log(`[push dry-run] ${JSON.stringify(record)}`);
-}
-
-/** Tests: everything "sent" since the last call, then cleared. */
-export function takeDryRunLog(): DryRunRecord[] {
-  return dryRunLog.splice(0, dryRunLog.length);
+  const file = env.PUSH_OUTBOX_FILE!; // required with PUSH_DRY_RUN (env.ts)
+  mkdirSync(path.dirname(file), { recursive: true });
+  appendFileSync(file, `${JSON.stringify({ ...record, sentAt: new Date().toISOString() })}\n`, 'utf8');
 }
 
 /**
