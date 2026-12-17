@@ -1,4 +1,4 @@
-import type { Request, Response } from 'express';
+import type { NextFunction, Request, Response } from 'express';
 import { Types, isValidObjectId } from 'mongoose';
 import { HttpError } from '../middleware/error-handler';
 import { Admin, type AdminDoc } from '../models/admin.model';
@@ -98,12 +98,25 @@ export function registerOutdated(_req: Request, res: Response): void {
   res.status(400).json({ message: 'Please reload the page to get the new version, then create your account.' });
 }
 
+/**
+ * Runs before `validate(registerStartSchema)`: a sign-up without `consentVersion` comes from an app older than v17.3,
+ * which has no Terms tick — tell it to reload rather than show a field error it can't fix (R78 AC4, design §38.5).
+ */
+export function requireConsent(req: Request, res: Response, next: NextFunction): void {
+  if ((req.body as { consentVersion?: unknown } | undefined)?.consentVersion === undefined) {
+    registerOutdated(req, res);
+    return;
+  }
+  next();
+}
+
 /** What register/start keeps until the code is right (`email_codes.data`, design §27.2). The PIN is already hashed. */
 interface PendingSignUp {
   name: string;
   mobile: string;
   pinHash: string;
   group: RegisterStartBody['group'];
+  consentVersion: number; // R78 AC4
 }
 
 /**
@@ -121,7 +134,8 @@ export async function registerStart(req: Request, res: Response): Promise<void> 
     throw noSuchGroup();
   }
 
-  const data: PendingSignUp = { name: body.name, mobile: body.mobile, pinHash: await hashSecret(body.pin), group: body.group };
+  const data: PendingSignUp = { name: body.name, mobile: body.mobile, pinHash: await hashSecret(body.pin), group: body.group,
+    consentVersion: body.consentVersion };
   await issueCode('register', body.email, { data: { ...data } });
   res.status(202).json({ email: body.email });
 }
@@ -159,6 +173,8 @@ export async function registerVerify(req: Request, res: Response): Promise<void>
       pinHash: pending.pinHash,
       email,
       emailVerifiedAt: now,
+      consentVersion: pending.consentVersion, // R78 AC4
+      consentAt: now,
       groupId: group._id,
       role: isCreate ? 'owner' : 'member',
       status: isCreate ? 'active' : 'pending',

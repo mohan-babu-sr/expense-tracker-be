@@ -21,6 +21,9 @@ async function main(): Promise<void> {
   await connectDb(env.MONGODB_URI, env.MONGODB_DB_NAME, env.NODE_ENV === 'production');
   await syncIndexes();
   await seedAdmin(env.ADMIN_INITIAL_PASSWORD);
+  if (env.BACKUP_KEY && !env.BACKUP_ENCRYPTION_KEY) {
+    console.warn('⚠️  BACKUP_KEY is set but BACKUP_ENCRYPTION_KEY is not — full backups answer 503 (design §38.7)');
+  }
 
   const app = createApp();
   // Express 5 calls this callback ALSO when listening fails, with the error — without the check it printed

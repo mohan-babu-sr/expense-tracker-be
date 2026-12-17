@@ -1,8 +1,11 @@
 /**
- * Loads a full backup (R29 AC7, design §17.2) — the `.json.gz` the Google Apps Script saves to Drive — into a NEW
+ * Loads a full backup (R29 AC7, design §17.2) — the file the Google Apps Script saves to Drive — into a NEW
  * database on the same Atlas cluster.
  *
- *   npm run db:restore -- --file ./expense-tracker-backup-2026-12-01.json.gz --to expense_tracker_restore_20261201
+ *   npm run db:restore -- --file ./expense-tracker-backup-2026-12-20.json.gz.enc --to expense_tracker_restore_20261220
+ *
+ * Since v17.3 backups are encrypted (`.json.gz.enc`, R78 AC6, design §38.7): the script needs BACKUP_ENCRYPTION_KEY
+ * (server/.env or the shell). Older plain `.json.gz` files still restore without it.
  *
  * Safety: the target must end in `_restore_YYYYMMDD` and must not exist yet, so the live database can never be
  * written by this script (same idea as `db:copy`). To go live with it, point MONGODB_DB_NAME at it (README).
@@ -28,7 +31,7 @@ import '../models/savings-goal.model';
 import '../models/upcoming.model';
 import { User } from '../models/user.model';
 import '../models/withdrawal.model';
-import { BACKUP_FORMAT, type BackupFile } from '../services/backup';
+import { BACKUP_FORMAT, type BackupFile, backupKeyFromHex, decryptBackup, isEncryptedBackup } from '../services/backup';
 import { hashSecret } from '../services/secret';
 
 const BATCH_SIZE = 1000;
@@ -42,7 +45,14 @@ function readArg(name: string): string {
 }
 
 function readBackup(file: string): BackupFile {
-  const text = gunzipSync(readFileSync(file)).toString('utf8');
+  let raw: Buffer = readFileSync(file);
+  if (isEncryptedBackup(raw)) {
+    if (!env.BACKUP_ENCRYPTION_KEY) {
+      throw new Error('This backup is encrypted: set BACKUP_ENCRYPTION_KEY (the 64-character key kept by the owner)');
+    }
+    raw = decryptBackup(raw, backupKeyFromHex(env.BACKUP_ENCRYPTION_KEY));
+  }
+  const text = gunzipSync(raw).toString('utf8');
   const data = mongoose.mongo.BSON.EJSON.parse(text, { relaxed: true }) as BackupFile;
   if (data?.format !== BACKUP_FORMAT || typeof data.collections !== 'object') {
     throw new Error(`"${file}" is not an Expense Tracker backup`);

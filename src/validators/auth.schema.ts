@@ -64,7 +64,12 @@ export const email = z
 export const emailCode = z.string({ error: 'Enter the 6-digit code' }).trim().regex(/^\d{6}$/, 'Enter the 6-digit code');
 
 /** POST /auth/register/start (R61 AC4) — today's register form + email. */
-export const registerStartSchema = registerSchema.extend({ email });
+export const registerStartSchema = registerSchema.extend({
+  email,
+  /** The `LEGAL.version` of the Terms + Privacy the person ticked (R78 AC4, design §38.5). Missing = an older app:
+   * the route answers with the reload words before this schema runs (`requireConsent`). */
+  consentVersion: z.number({ error: 'Tick the box to continue' }).int().min(1).max(1000),
+});
 export type RegisterStartBody = z.infer<typeof registerStartSchema>;
 
 /**

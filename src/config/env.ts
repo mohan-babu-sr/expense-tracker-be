@@ -72,6 +72,19 @@ const envSchema = z.object({
     (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
     z.string().trim().min(32, 'BACKUP_KEY must be at least 32 characters').optional(),
   ),
+  /**
+   * R78 AC6 (design §38.7): AES-256 key for the full backup — 64 hex characters (32 bytes). Unset or empty → GET
+   * /api/backup/full answers 503 (plain data is never sent). The owner keeps a copy outside Render: a lost key means
+   * the backups can't be opened.
+   */
+  BACKUP_ENCRYPTION_KEY: z.preprocess(
+    (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
+    z
+      .string()
+      .trim()
+      .regex(/^[0-9a-fA-F]{64}$/, 'BACKUP_ENCRYPTION_KEY must be 64 hex characters (32 bytes)')
+      .optional(),
+  ),
   /** Tests only: record notifications instead of sending them (design §16.8). */
   PUSH_DRY_RUN: z
     .enum(['0', '1', 'true', 'false'])

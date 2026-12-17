@@ -70,6 +70,12 @@ export interface IUser extends Lockable {
   email: string | null;
   /** When `email` was verified (R61). */
   emailVerifiedAt: Date | null;
+  /**
+   * Terms + Privacy agreed at sign-up (R78 AC4, design §38.5): when, and which `LEGAL.version` of the texts. null =
+   * an account from before v17.3 (nothing is shown to them, R78 AC5; the owner fills these by hand, §38.6).
+   */
+  consentAt: Date | null;
+  consentVersion: number | null;
 }
 
 export type UserDoc = HydratedDocument<IUser>;
@@ -100,6 +106,8 @@ const userSchema = new Schema<IUser>(
     joinedAt: { type: Date, default: null },
     email: { type: String, default: null, trim: true, lowercase: true, maxlength: 254 },
     emailVerifiedAt: { type: Date, default: null },
+    consentAt: { type: Date, default: null },
+    consentVersion: { type: Number, default: null },
   },
   {
     timestamps: true,

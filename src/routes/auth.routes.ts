@@ -12,6 +12,7 @@ import {
   logoutAll,
   me,
   registerOutdated,
+  requireConsent,
   registerStart,
   registerVerify,
   resetPinByCode,
@@ -110,7 +111,7 @@ export const authRouter = Router();
 
 // R61 (v15.0): sign-up in two steps with an email code; the old one-step endpoint only asks old apps to reload.
 authRouter.post('/register', registerOutdated);
-authRouter.post('/register/start', signInLimiter, emailLimiter, validate(registerStartSchema), asyncHandler(registerStart));
+authRouter.post('/register/start', signInLimiter, emailLimiter, requireConsent, validate(registerStartSchema), asyncHandler(registerStart));
 authRouter.post('/register/verify', signInLimiter, validate(registerVerifySchema), asyncHandler(registerVerify));
 // R61 AC5: Forgot PIN by email code.
 authRouter.post('/forgot-pin', emailLimiter, validate(forgotPinSchema), asyncHandler(forgotPin));
