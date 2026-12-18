@@ -2,11 +2,10 @@ import type { Request, Response } from 'express';
 import { groupIdOf } from '../middleware/auth';
 import { HttpError } from '../middleware/error-handler';
 import { Group } from '../models/group.model';
-import { Passkey } from '../models/passkey.model';
 import { User } from '../models/user.model';
 import { notCountedFieldsOf } from '../services/counted';
 import { maskMobile } from '../services/mask';
-import { removeSubscriptionsOf } from '../services/push';
+import { removeAccount } from '../services/account';
 import type { GroupSettingsBody } from '../validators/group.schema';
 
 /**
@@ -60,9 +59,9 @@ export async function approvePending(req: Request, res: Response): Promise<void>
 /** POST /api/groups/current/pending/:userId/reject — removes the pending account (R13 AC2). */
 export async function rejectPending(req: Request, res: Response): Promise<void> {
   const user = await findPendingOr404(req);
-  await user.deleteOne(); // its session stops working: requireAuth can't find the account any more
-  await Passkey.deleteMany({ userId: user._id }); // design §15.4
-  await removeSubscriptionsOf(user._id); // R28 AC7
+  // v17.5 (design §40.2): the same clean-up as Cancel request — passkeys, devices, codes, then the account. Its
+  // session stops working: requireAuth can't find the account any more.
+  await removeAccount(user);
   res.status(204).end();
 }
 

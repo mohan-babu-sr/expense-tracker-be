@@ -6,7 +6,7 @@ import { enteredSecret } from './auth.schema';
  * Passkey request bodies — design §15.3. The device's answer (`response`) is checked in depth by
  * @simplewebauthn/server; here only its outer shape, so junk is a clean 400 before reaching the library.
  */
-const credentialResponse = z.looseObject({
+export const credentialResponse = z.looseObject({
   id: z.string().min(1).max(1023),
   rawId: z.string().min(1).max(1023),
   type: z.literal('public-key'),

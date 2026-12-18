@@ -29,6 +29,12 @@ import {
   verifyPasskeyOptions,
 } from '../controllers/webauthn.controller';
 import { subscribe, testPush, unsubscribe, updateNotify } from '../controllers/push.controller';
+import {
+  cancelJoinRequest,
+  changeJoinRequest,
+  deleteAccount,
+  getDeletePreview,
+} from '../controllers/account.controller';
 import { asyncHandler } from '../middleware/async-handler';
 import { objectIdParam } from '../middleware/object-id-param';
 import { requireAuth, requireMember, requireUser } from '../middleware/auth';
@@ -51,6 +57,7 @@ import {
   signInEmailStartSchema,
   signInEmailVerifySchema,
 } from '../validators/auth.schema';
+import { deleteAccountSchema, joinRequestSchema } from '../validators/account.schema';
 import { endpointBodySchema, notifySchema, subscribeSchema } from '../validators/push.schema';
 import { authenticationVerifySchema, emptySchema } from '../validators/webauthn.schema';
 import { pushLimiter } from './push.routes';
@@ -65,6 +72,9 @@ function accountOf(req: Request): string {
   if (typeof body.account === 'string') return `account:${normalizeMobile(body.account.trim().toLowerCase())}`; // reset-pin
   if (typeof body.email === 'string') return `email:${body.email.trim().toLowerCase()}`;
   if (typeof body.username === 'string') return `admin:${body.username.trim().toLowerCase()}`;
+  // v17.5 (R80 AC1): a signed-in request without an account in the body (Delete my account) → its own bucket,
+  // not one shared by everyone behind the same Vercel IPs.
+  if (req.user) return `user:${String(req.user._id)}`;
   return '';
 }
 
@@ -126,6 +136,19 @@ authRouter.post('/logout', asyncHandler(logout));
 authRouter.post('/logout-all', requireAuth, asyncHandler(logoutAll));
 authRouter.get('/me', requireAuth, asyncHandler(me));
 
+/**
+ * Change group code (R80 AC4, design §40.2): 10 tries an hour per person. EVERY request counts (not only failures):
+ * the answers tell which group codes exist, so this also limits guessing codes. Keyed by user id (signed in).
+ */
+const joinRequestLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  limit: 10,
+  keyGenerator: (req) => `join:${String(req.user!._id)}`,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  message: { message: 'Too many tries. Please wait an hour and try again.' },
+});
+
 /** /api/me — the signed-in user's own account (R13 AC4). */
 export const meRouter = Router();
 meRouter.param('id', objectIdParam); // v13.4: malformed id → 404
@@ -151,3 +174,9 @@ meRouter.put('/notify', validate(notifySchema), asyncHandler(updateNotify));
 // Get started checklist (R52 AC2, v14.1): group data, so an active member only.
 meRouter.get('/setup', requireMember, asyncHandler(getMySetup));
 meRouter.put('/prefs', validate(prefsSchema), asyncHandler(updatePrefs));
+// v17.5 (R80 AC1, design §40.1): Delete my account — what it will do, then do it (PIN or Face ID). Members only.
+meRouter.get('/delete-preview', requireMember, asyncHandler(getDeletePreview));
+meRouter.post('/delete', requireMember, signInLimiter, validate(deleteAccountSchema), asyncHandler(deleteAccount));
+// v17.5 (R80 AC3–AC4, design §40.2): a pending account cancels its request or sends it to another group.
+meRouter.post('/join-request/cancel', asyncHandler(cancelJoinRequest));
+meRouter.put('/join-request', joinRequestLimiter, validate(joinRequestSchema), asyncHandler(changeJoinRequest));
