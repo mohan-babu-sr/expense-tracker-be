@@ -74,18 +74,30 @@ export const requireMember: RequestHandler = (req, _res, next) => {
   if (req.user.status === 'pending') {
     throw new HttpError(403, 'Waiting for approval to join the group', undefined, { code: 'PENDING' });
   }
+  // v17.6 (R81 AC7, design §41.1): left or removed → the client shows the "no group yet" page.
+  if (!req.user.groupId) throw new HttpError(403, 'You are not in a group', undefined, { code: 'NO_GROUP' });
   req.groupId = req.user.groupId;
   next();
 };
 
 /**
- * R15 AC5 — only the group owner may change budgets and member limits. Use AFTER requireMember.
+ * v17.6 (R81 AC7, design §41.5): like requireMember, but also lets in someone with no group yet — for the things
+ * they can still do with their account (Delete my account). Sets `req.groupId` only when there is one.
+ */
+export const requireMemberOrNoGroup: RequestHandler = (req, res, next) => {
+  if (req.user && !req.user.groupId && req.user.status === 'active') return next();
+  requireMember(req, res, next);
+};
+
+/**
+ * R15 AC5 — only the group owner may change budgets and member limits (v17.6: and the group's name, code and
+ * members, R81). Use AFTER requireMember.
  * The role comes from the user document requireAuth loaded from the DB, never from the client;
  * hiding buttons in Angular is only UX, this 403 is the real rule.
  */
 export const requireOwner: RequestHandler = (req, _res, next) => {
   if (req.user?.role !== 'owner') {
-    throw new HttpError(403, 'Only the group owner can change budgets', undefined, { code: 'NOT_OWNER' });
+    throw new HttpError(403, 'Only the group owner can change this', undefined, { code: 'NOT_OWNER' });
   }
   next();
 };

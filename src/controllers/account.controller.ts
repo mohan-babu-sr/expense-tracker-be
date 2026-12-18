@@ -2,13 +2,14 @@ import type { Request, Response } from 'express';
 import { HttpError } from '../middleware/error-handler';
 import { Passkey } from '../models/passkey.model';
 import { User } from '../models/user.model';
-import { deleteMyAccount, deletePlan, removeAccount } from '../services/account';
-import { findGroupByCode } from '../services/group.service';
+import { deleteMyAccount, groupExitPlan, leaveGroup, withdrawRequest } from '../services/account';
+import { createGroup, findGroupByCode, removeGroup } from '../services/group.service';
 import { notifyJoinRequest } from '../services/join-alerts';
 import { verifySecretWithLockout } from '../services/lockout';
 import { clearSessionCookie } from '../services/session';
 import { takeChallenge, verifyAuthentication } from '../services/webauthn';
-import type { DeleteAccountBody, JoinRequestBody } from '../validators/account.schema';
+import type { UserDoc } from '../models/user.model';
+import type { ConfirmBody, DeleteAccountBody, GroupChoiceBody, JoinRequestBody, LeaveGroupBody } from '../validators/account.schema';
 import { userMe } from './auth.controller';
 
 /*
@@ -19,18 +20,16 @@ import { userMe } from './auth.controller';
 
 /** GET /api/me/delete-preview — what deleting will do, in the words the sheet shows (R80 AC1). */
 export async function getDeletePreview(req: Request, res: Response): Promise<void> {
-  res.json(await deletePlan(req.user!));
+  res.json(await groupExitPlan(req.user!));
 }
 
 /**
- * POST /api/me/delete { pin } | { passkey } → 204, signed out (R80 AC1).
+ * "Is it really you?" before something that can't be undone: the PIN **or** a Face ID / fingerprint answer.
  * A wrong PIN is a 400 field error that counts toward the same growing lock as sign-in (R13 AC3). A passkey answer
  * needs the 'verify' challenge from POST /me/verify-passkey/options (R27); a failed one is 400 and isn't counted
  * (the device limits its own retries).
  */
-export async function deleteAccount(req: Request, res: Response): Promise<void> {
-  const user = req.user!;
-  const body = req.body as DeleteAccountBody;
+async function confirmIdentity(req: Request, res: Response, user: UserDoc, body: ConfirmBody): Promise<void> {
   if ('pin' in body) {
     await verifySecretWithLockout(User, user, body.pin, user.pinHash, () => {
       return new HttpError(400, 'PIN is incorrect', { pin: 'PIN is incorrect' });
@@ -42,22 +41,61 @@ export async function deleteAccount(req: Request, res: Response): Promise<void> 
       throw new HttpError(400, "Didn't work — try again or use your PIN", undefined, { code: 'PASSKEY_FAILED' });
     }
   }
+}
 
+/** POST /api/me/delete { pin } | { passkey } → 204, signed out (R80 AC1). */
+export async function deleteAccount(req: Request, res: Response): Promise<void> {
+  const user = req.user!;
+  await confirmIdentity(req, res, user, req.body as DeleteAccountBody);
   await deleteMyAccount(user);
   clearSessionCookie(res);
   res.status(204).end();
 }
 
+// ---------- leave the group (v17.6 R81 AC5, design §41.4) ----------
+
+/** GET /api/me/leave-preview — the same plan as the delete preview (who takes over, or the group goes). */
+export async function getLeavePreview(req: Request, res: Response): Promise<void> {
+  res.json(await groupExitPlan(req.user!));
+}
+
+/**
+ * POST /api/me/leave {} | { pin } | { passkey } → the new `userMe` (group null, `groupExit` set); still signed in.
+ * Only the last active member must confirm (their leave deletes the whole group); a PIN or passkey sent by anyone
+ * else is checked too, so a wrong one is never silently accepted.
+ */
+export async function leaveMyGroup(req: Request, res: Response): Promise<void> {
+  const user = req.user!;
+  const body = req.body as LeaveGroupBody;
+  const hasProof = 'pin' in body || 'passkey' in body;
+  if (hasProof) {
+    await confirmIdentity(req, res, user, body as ConfirmBody);
+  } else if ((await groupExitPlan(user)).lastMember) {
+    throw new HttpError(400, 'Enter your PIN', { pin: 'Enter your PIN' });
+  }
+  await leaveGroup(user, 'left');
+  res.json(await userMe(user, null));
+}
+
 // ---------- waiting for approval (R80 AC3–AC4, design §40.2) ----------
+
+const noGroupWithCode = () => new HttpError(404, 'No group with this code', { code: 'No group with this code' });
 
 const notPending = () =>
   new HttpError(409, 'Only a request that is still waiting can be changed', undefined, { code: 'NOT_PENDING' });
 
-/** POST /api/me/join-request/cancel → 204, signed out: the request and the account are deleted (like a reject). */
+/**
+ * POST /api/me/join-request/cancel → 204, signed out: the request and the account are deleted (like a reject).
+ * v17.6 (R81 AC7): someone who was in a group before keeps the account → 200 with the new `userMe` (no group yet),
+ * still signed in.
+ */
 export async function cancelJoinRequest(req: Request, res: Response): Promise<void> {
   const user = req.user!;
   if (user.status !== 'pending') throw notPending();
-  await removeAccount(user);
+  if (await withdrawRequest(user)) {
+    res.json(await userMe(user, null));
+    return;
+  }
   clearSessionCookie(res);
   res.status(204).end();
 }
@@ -70,12 +108,51 @@ export async function changeJoinRequest(req: Request, res: Response): Promise<vo
   const user = req.user!;
   if (user.status !== 'pending') throw notPending();
   const group = await findGroupByCode((req.body as JoinRequestBody).code);
-  if (!group) throw new HttpError(404, 'No group with this code', { code: 'No group with this code' });
+  if (!group) throw noGroupWithCode();
   if (group._id.equals(user.groupId)) {
     throw new HttpError(409, 'You already asked to join this group', { code: 'You already asked to join this group' });
   }
   user.groupId = group._id;
   await user.save();
   notifyJoinRequest(group, user); // fire and forget, like at sign-up
+  res.json(await userMe(user, group));
+}
+
+// ---------- no group yet (v17.6 R81 AC7, design §41.5) ----------
+
+/**
+ * POST /api/me/group { mode: 'join', code } | { mode: 'create', name, code } → the new `userMe`.
+ * Only for someone with no group (left or removed); a member or someone waiting → 409. Join → waiting for approval
+ * (+ the R77 join alert); create → the new group's owner at once.
+ */
+export async function chooseGroup(req: Request, res: Response): Promise<void> {
+  const user = req.user!;
+  if (user.groupId) {
+    throw new HttpError(409, 'You are already in a group or waiting to join one', undefined, { code: 'HAS_GROUP' });
+  }
+  const body = req.body as GroupChoiceBody;
+  if (body.mode === 'join') {
+    const group = await findGroupByCode(body.code);
+    if (!group) throw noGroupWithCode();
+    user.groupId = group._id;
+    user.status = 'pending';
+    user.role = 'member';
+    await user.save();
+    notifyJoinRequest(group, user); // fire and forget, like at sign-up
+    res.json(await userMe(user, group));
+    return;
+  }
+  const group = await createGroup({ name: body.name, code: body.code, createdBy: user._id }); // taken → 409
+  try {
+    user.groupId = group._id;
+    user.role = 'owner';
+    user.joinedAt = new Date(); // R17 AC6: the plan and the salary start this month
+    user.monthlyLimit = null;
+    user.groupExit = null;
+    await user.save();
+  } catch (err) {
+    await removeGroup(group._id); // never leave an empty group behind
+    throw err;
+  }
   res.json(await userMe(user, group));
 }

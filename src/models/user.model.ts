@@ -43,13 +43,27 @@ export interface UserPrefs {
   safeToSpend: SafeToSpendMode;
 }
 
+/** v17.6 (R81 AC7, design §41.1): how someone came to have no group. */
+export const GROUP_EXIT_REASONS = ['left', 'removed'] as const;
+export interface GroupExit {
+  groupName: string;
+  reason: (typeof GROUP_EXIT_REASONS)[number];
+  at: Date;
+}
+
 /** A person who signs in with mobile + PIN — design §8.2 (R13). One group per user. */
 export interface IUser extends Lockable {
   name: string;
   mobile: string;
   /** bcrypt hash of the PIN — the PIN itself is never stored (NFR4). */
   pinHash: string;
-  groupId: Types.ObjectId;
+  /**
+   * The group they belong to (or asked to join, while pending). v17.6 (R81 AC7, design §41.1): null = "no group yet"
+   * — they left or were removed; `role: 'member'`, `joinedAt` and `monthlyLimit` null.
+   */
+  groupId: Types.ObjectId | null;
+  /** v17.6 (R81 AC7): why they have no group (the line on the "no group yet" page); null once they are in one again. */
+  groupExit: GroupExit | null;
   role: UserRole;
   status: UserStatus;
   /** Monthly spending limit set by the group owner; null = no limit (R15, design §10.1). */
@@ -85,7 +99,18 @@ const userSchema = new Schema<IUser>(
     name: { type: String, required: true, trim: true, maxlength: 40 },
     mobile: { type: String, required: true, unique: true, match: MOBILE_PATTERN },
     pinHash: { type: String, required: true },
-    groupId: { type: Schema.Types.ObjectId, ref: 'Group', required: true },
+    groupId: { type: Schema.Types.ObjectId, ref: 'Group', default: null }, // v17.6: null = no group yet (R81)
+    groupExit: {
+      type: new Schema<GroupExit>(
+        {
+          groupName: { type: String, required: true },
+          reason: { type: String, enum: GROUP_EXIT_REASONS, required: true },
+          at: { type: Date, required: true },
+        },
+        { _id: false },
+      ),
+      default: null,
+    },
     role: { type: String, enum: USER_ROLES, required: true, default: 'member' },
     status: { type: String, enum: USER_STATUSES, required: true, default: 'pending' },
     monthlyLimit: { type: Number, default: null, min: 0.01 },

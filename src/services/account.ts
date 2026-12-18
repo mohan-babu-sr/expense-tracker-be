@@ -12,9 +12,10 @@ import { RegularItem } from '../models/regular-item.model';
 import { Salary } from '../models/salary.model';
 import { SavingsGoal } from '../models/savings-goal.model';
 import { Upcoming } from '../models/upcoming.model';
-import { User, type UserDoc } from '../models/user.model';
+import { User, type GroupExit, type UserDoc } from '../models/user.model';
 import { WebauthnChallenge } from '../models/webauthn-challenge.model';
 import { Withdrawal } from '../models/withdrawal.model';
+import { EARLIEST_JOINED, ensureOwner } from './owner';
 import { removeSubscriptionsOf } from './push';
 
 /*
@@ -23,8 +24,11 @@ import { removeSubscriptionsOf } from './push';
  * Every step is safe to repeat: if the server stops half-way, the next attempt finishes the job.
  */
 
-/** What deleting this user's account will do (GET /me/delete-preview). */
-export interface DeletePlan {
+/**
+ * What leaving the group will do — the same for deleting the account (GET /me/delete-preview) and for leaving
+ * (GET /me/leave-preview, v17.6 R81 AC5): both take the user out of their group in the same way.
+ */
+export interface GroupExitPlan {
   /** No other active member: the whole group goes with the account. */
   lastMember: boolean;
   groupName: string;
@@ -35,25 +39,23 @@ export interface DeletePlan {
 }
 
 /** Internal: the plan plus the documents the delete acts on. */
-interface PlanDetail extends DeletePlan {
+interface PlanDetail extends GroupExitPlan {
   nextOwnerDoc: UserDoc | null;
 }
 
-/**
- * Earliest joined first. `joinedAt` was backfilled from `createdAt` for older accounts (migrate-v17-5, design §40.1);
- * a null left over sorts first in MongoDB (= joined earliest).
- */
-const EARLIEST_JOINED = { joinedAt: 1, createdAt: 1, _id: 1 } as const;
-
 async function planFor(user: UserDoc): Promise<PlanDetail> {
   const groupId = user.groupId;
+  // v17.6 (R81 AC7): no group yet → only the account goes.
+  if (!groupId) return { lastMember: false, groupName: '', nextOwner: null, pendingCount: 0, nextOwnerDoc: null };
   const [group, others] = await Promise.all([
     Group.findById(groupId, 'name'),
     User.find({ groupId, status: 'active', _id: { $ne: user._id } }).sort(EARLIEST_JOINED),
   ]);
   const lastMember = others.length === 0;
-  // An owner always hands over to the earliest-joined active member (owner decision 2026-12-18, design §40.1).
-  const nextOwnerDoc = user.role === 'owner' && !lastMember ? others[0]! : null;
+  // The one owner rule (services/owner.ts, R81 AC6): an owner hands over to the earliest-joined active member —
+  // unless another owner is still there (groups with two owners from earlier data keep the other one).
+  const nextOwnerDoc =
+    user.role === 'owner' && !lastMember && !others.some((o) => o.role === 'owner') ? others[0]! : null;
   return {
     lastMember,
     groupName: group?.name ?? '',
@@ -63,8 +65,8 @@ async function planFor(user: UserDoc): Promise<PlanDetail> {
   };
 }
 
-/** The preview the sheet shows (R80 AC1). */
-export async function deletePlan(user: UserDoc): Promise<DeletePlan> {
+/** The preview the Delete account and Leave group sheets show (R80 AC1, R81 AC5). */
+export async function groupExitPlan(user: UserDoc): Promise<GroupExitPlan> {
   const { lastMember, groupName, nextOwner, pendingCount } = await planFor(user);
   return { lastMember, groupName, nextOwner, pendingCount };
 }
@@ -117,12 +119,58 @@ export async function removeAccount(user: UserDoc): Promise<void> {
 }
 
 /**
- * Deletes a member's account (R80 AC1), in the order of design §40.1: the group if they are the last active member,
- * else the next owner if needed, then their own things and the account.
+ * Deletes a member's account (R80 AC1): the group if they are the last active member, then their own things and the
+ * account, then the next owner if needed (v17.6, design §41.2).
  */
 export async function deleteMyAccount(user: UserDoc): Promise<void> {
   const plan = await planFor(user);
-  if (plan.lastMember) await deleteGroupData(user.groupId);
-  else if (plan.nextOwnerDoc) await User.updateOne({ _id: plan.nextOwnerDoc._id }, { $set: { role: 'owner' } });
+  if (plan.lastMember && user.groupId) await deleteGroupData(user.groupId);
   await removeAccount(user);
+  // v17.6 (R81 AC6): the same pick as the preview's nextOwner, plus "You're now the owner" on their devices.
+  // After the account is gone, so a stop half-way is finished by the next ensureOwner call (approve, admin…).
+  if (!plan.lastMember) await ensureOwner(user.groupId, 'deleted', user.name);
+}
+
+/**
+ * Takes a person out of their group, keeping the account (v17.6 R81 AC4–AC5, design §41.4): they leave
+ * (`'left'`) or the owner removes them (`'removed'`). Each step is safe to repeat.
+ * Kept on purpose (R81 AC8): their expenses, salaries, income, withdrawals and regular entries stay in the group
+ * under their name, locked (the expense controller sees they are no longer an active member of that group).
+ * No `tokenVersion` bump: they stay signed in, and requireMember answers 403 NO_GROUP to group requests.
+ */
+export async function leaveGroup(user: UserDoc, reason: GroupExit['reason']): Promise<void> {
+  const groupId = user.groupId;
+  if (!groupId) return;
+  const plan = await planFor(user);
+  if (plan.lastMember) {
+    await deleteGroupData(groupId); // the whole group goes, people waiting are turned away (R80 AC1)
+  } else {
+    await MonthNote.deleteMany({ groupId, ownerId: user._id }); // private notes only, as an admin move (R13 AC8)
+  }
+  user.groupId = null;
+  user.role = 'member';
+  user.joinedAt = null;
+  user.monthlyLimit = null;
+  user.groupExit = { groupName: plan.groupName || 'your group', reason, at: new Date() };
+  await user.save();
+  // Only an owner who leaves changes anything (a removed person is never the only owner).
+  if (!plan.lastMember) await ensureOwner(groupId, 'left', user.name);
+}
+
+/**
+ * A join request ends without an approve — Cancel request or a reject (v17.6 R81 AC7, design §41.5). Someone who was
+ * in a group before (`groupExit` set) goes back to "no group yet", account kept and `groupExit` kept so the page
+ * still says why; a brand-new account is deleted as before (R80 AC3). Returns true when the account was kept.
+ */
+export async function withdrawRequest(user: UserDoc): Promise<boolean> {
+  if (!user.groupExit) {
+    await removeAccount(user);
+    return false;
+  }
+  user.groupId = null;
+  user.status = 'active';
+  user.role = 'member';
+  user.joinedAt = null;
+  await user.save();
+  return true;
 }

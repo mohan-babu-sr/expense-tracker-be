@@ -48,7 +48,7 @@ async function assertAllChangeable(req: Request, docs: IExpense[]): Promise<void
   const users = await User.find({ _id: { $in: others } }, 'name status groupId').lean();
   for (const id of others) {
     const u = users.find((x) => String(x._id) === id);
-    const active = !!u && u.status === 'active' && u.groupId.equals(groupIdOf(req));
+    const active = !!u && u.status === 'active' && !!u.groupId?.equals(groupIdOf(req));
     if (!active && req.user!.role === 'owner') continue;
     throw new HttpError(403, u ? `Only ${u.name} can change ${u.name}'s expenses — unselect them and try again` : 'Only the group owner can change some of these expenses');
   }

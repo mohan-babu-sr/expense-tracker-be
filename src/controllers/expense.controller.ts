@@ -75,7 +75,7 @@ async function findActiveOr404(req: Request) {
 async function assertOwner(req: Request, expense: IExpense): Promise<void> {
   if (expense.userId.toString() === req.user!.id) return;
   const owner = await User.findById(expense.userId, 'name status groupId').lean();
-  const active = !!owner && owner.status === 'active' && owner.groupId.equals(expense.groupId);
+  const active = !!owner && owner.status === 'active' && !!owner.groupId?.equals(expense.groupId);
   if (!active && req.user!.role === 'owner') return;
   if (!owner) throw new HttpError(403, 'Only the group owner can change this expense');
   throw new HttpError(

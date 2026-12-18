@@ -10,6 +10,8 @@ import { User, type IUser, type UserDoc } from '../models/user.model';
 import { escapeRegex } from '../services/filter-builder';
 import { removeSubscriptionsOf } from '../services/push';
 import { createGroup } from '../services/group.service';
+import { ensureOwner } from '../services/owner';
+import { withdrawRequest } from '../services/account';
 import { verifySecretWithLockout } from '../services/lockout';
 import { hashSecret } from '../services/secret';
 import { setSessionCookie } from '../services/session';
@@ -45,7 +47,7 @@ async function findGroupOr400(groupId: string) {
   return group;
 }
 
-/** A group's first person becomes its owner (admin-created groups start empty). */
+/** Moving someone into a group: its first person becomes its owner (R13 AC8 — design §41.2 keeps this rule). */
 async function roleForNewMember(groupId: Types.ObjectId, exceptUserId?: Types.ObjectId) {
   const others = await User.exists({ groupId, ...(exceptUserId && { _id: { $ne: exceptUserId } }) });
   return others ? 'member' : 'owner';
@@ -58,7 +60,7 @@ async function roleForNewMember(groupId: Types.ObjectId, exceptUserId?: Types.Ob
 async function withGroups(users: UserDoc[]) {
   const ids = users.map((u) => u._id);
   const [groups, counts] = await Promise.all([
-    Group.find({ _id: { $in: users.map((u) => u.groupId) } }),
+    Group.find({ _id: { $in: users.flatMap((u) => (u.groupId ? [u.groupId] : [])) } }),
     Passkey.aggregate<{ _id: Types.ObjectId; n: number }>([
       { $match: { userId: { $in: ids } } },
       { $group: { _id: '$userId', n: { $sum: 1 } } },
@@ -68,7 +70,7 @@ async function withGroups(users: UserDoc[]) {
   const countById = new Map(counts.map((c) => [c._id.toString(), c.n]));
   return users.map((u) => ({
     ...u.toJSON(),
-    group: byId.get(u.groupId.toString()) ?? null,
+    group: (u.groupId && byId.get(u.groupId.toString())) ?? null, // v17.6: null = "No group" (R81 AC10)
     passkeyCount: countById.get(u.id as string) ?? 0,
   }));
 }
@@ -162,11 +164,14 @@ export async function adminCreateUser(req: Request, res: Response): Promise<void
     mobile: body.mobile,
     pinHash: await hashSecret(body.pin),
     groupId: group._id,
-    role: await roleForNewMember(group._id),
+    role: 'member',
     status: 'active',
     joinedAt: new Date(), // R17 AC6 v13.4
   });
   await saveUser(user);
+  // v17.6 (design §41.2): the one owner rule instead of "owner if empty" — also fills a group whose owner is gone.
+  const promoted = await ensureOwner(group._id, 'none');
+  if (promoted?._id.equals(user._id)) user.role = 'owner';
   res.status(201).json((await withGroups([user]))[0]);
 }
 
@@ -190,19 +195,23 @@ export async function adminUpdateUser(req: Request, res: Response): Promise<void
     signOut = true;
   }
 
-  if (body.groupId !== undefined && body.groupId !== user.groupId.toString()) {
+  if (body.groupId !== undefined && body.groupId !== user.groupId?.toString()) {
     const group = await findGroupOr400(body.groupId);
     leftGroup = user.groupId;
     user.groupId = group._id;
     user.joinedAt = new Date();
     user.role = await roleForNewMember(group._id, user._id);
     user.monthlyLimit = null; // set by the old group's owner (R15 AC7)
+    user.groupExit = null; // v17.6 (R81 AC10): someone with no group is in one again
     signOut = true;
   }
 
   if (signOut) user.tokenVersion += 1;
   await saveUser(user);
-  if (leftGroup) await MonthNote.deleteMany({ groupId: leftGroup, ownerId: user._id });
+  if (leftGroup) {
+    await MonthNote.deleteMany({ groupId: leftGroup, ownerId: user._id });
+    await ensureOwner(leftGroup, 'moved', user.name); // v17.6 (R81 AC6): the old group keeps an owner
+  }
   res.json((await withGroups([user]))[0]);
 }
 
@@ -237,7 +246,9 @@ export async function approveUser(req: Request, res: Response): Promise<void> {
   if (user.status !== 'pending') throw new HttpError(409, 'Only pending users can be approved');
   user.status = 'active';
   user.joinedAt = new Date(); // R17 AC6 v13.4
+  user.groupExit = null; // v17.6 (R81 AC7)
   await user.save();
+  await ensureOwner(user.groupId, 'none'); // v17.6 (design §41.2): a group with no owner left gets one
   res.status(204).end();
 }
 
@@ -245,9 +256,9 @@ export async function approveUser(req: Request, res: Response): Promise<void> {
 export async function rejectUser(req: Request, res: Response): Promise<void> {
   const user = await findUserOr404(req);
   if (user.status !== 'pending') throw new HttpError(409, 'Only pending users can be rejected');
-  await user.deleteOne();
-  await Passkey.deleteMany({ userId: user._id });
-  await removeSubscriptionsOf(user._id); // R28 AC7
+  // v17.6 (R81 AC7): the same as a member's reject — an ex-member goes back to "no group yet", a new account goes
+  // with everything only it owns (R80, R28 AC7).
+  await withdrawRequest(user);
   res.status(204).end();
 }
 
@@ -256,10 +267,12 @@ export async function disableUser(req: Request, res: Response): Promise<void> {
   const user = await findUserOr404(req);
   if (user.status !== 'disabled') {
     user.status = 'disabled';
+    user.role = 'member'; // v17.6 (design §41.2): so an enable later never makes a second owner
     user.tokenVersion += 1;
     await user.save();
   }
   await removeSubscriptionsOf(user._id); // R28 AC7: a disabled user gets no notifications
+  await ensureOwner(user.groupId, 'disabled', user.name); // R81 AC6: the earliest-joined member takes over
   res.status(204).end();
 }
 
@@ -268,7 +281,13 @@ export async function enableUser(req: Request, res: Response): Promise<void> {
   const user = await findUserOr404(req);
   if (user.status !== 'disabled') throw new HttpError(409, 'Only disabled users can be enabled');
   user.status = 'active';
+  // v17.6 (R81 AC6): back as a member. An owner disabled before v17.6 still has role 'owner' — demote them if the
+  // group has another owner meanwhile; ensureOwner then fills a group that has none (e.g. everyone was disabled).
+  if (user.role === 'owner' && (await User.exists({ groupId: user.groupId, status: 'active', role: 'owner', _id: { $ne: user._id } }))) {
+    user.role = 'member';
+  }
   await user.save();
+  await ensureOwner(user.groupId, 'none');
   res.status(204).end();
 }
 

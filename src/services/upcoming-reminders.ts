@@ -130,14 +130,15 @@ export async function runDaily({ dryRun = false, date = todayIso() } = {}): Prom
 
   // Active members with Upcoming on (a missing `notify` = defaults = on) and at least one device.
   const withDevices = await PushSubscription.distinct('userId');
-  const users = await User.find({ _id: { $in: withDevices }, status: 'active', 'notify.upcoming': { $ne: false } });
+  const users = await User.find({ _id: { $in: withDevices }, status: 'active', groupId: { $ne: null }, 'notify.upcoming': { $ne: false } });
   summary.users = users.length;
 
   const byGroup = new Map<string, UserDoc[]>();
-  for (const u of users) byGroup.set(u.groupId.toString(), [...(byGroup.get(u.groupId.toString()) ?? []), u]);
+  // v17.6 (R81): `groupId: { $ne: null }` above — someone with no group yet has no group data to tell about.
+  for (const u of users) byGroup.set(u.groupId!.toString(), [...(byGroup.get(u.groupId!.toString()) ?? []), u]);
 
   for (const members of byGroup.values()) {
-    const items = await dueItemsOfGroup(members[0].groupId, today);
+    const items = await dueItemsOfGroup(members[0].groupId!, today);
     for (const user of members) {
       const daysBefore = user.notify?.daysBefore ?? 3;
       const candidates = items

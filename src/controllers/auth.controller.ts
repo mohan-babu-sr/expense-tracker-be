@@ -50,6 +50,8 @@ type Me =
         excludeNotCounted: boolean;
       } | null;
       status: string;
+      /** v17.6 (R81 AC7): why they have no group — the line on the "no group yet" page; null otherwise. */
+      groupExit: { groupName: string; reason: 'left' | 'removed'; at: Date } | null;
       /** Registered fingerprint / Face ID devices (R26 AC6, R27 AC1). */
       passkeyCount: number;
     }
@@ -67,6 +69,7 @@ export async function userMe(user: UserDoc, group: GroupDoc | null): Promise<Me>
       ...notCountedFieldsOf(group),
     },
     status: user.status,
+    groupExit: user.groupExit ?? null,
     passkeyCount: await Passkey.countDocuments({ userId: user._id }),
   };
 }

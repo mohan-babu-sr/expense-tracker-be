@@ -32,12 +32,15 @@ import { subscribe, testPush, unsubscribe, updateNotify } from '../controllers/p
 import {
   cancelJoinRequest,
   changeJoinRequest,
+  chooseGroup,
   deleteAccount,
   getDeletePreview,
+  getLeavePreview,
+  leaveMyGroup,
 } from '../controllers/account.controller';
 import { asyncHandler } from '../middleware/async-handler';
 import { objectIdParam } from '../middleware/object-id-param';
-import { requireAuth, requireMember, requireUser } from '../middleware/auth';
+import { requireAuth, requireMember, requireMemberOrNoGroup, requireUser } from '../middleware/auth';
 import { getMySetup } from '../controllers/dashboard.controller';
 import { validate } from '../middleware/validate';
 import {
@@ -57,7 +60,7 @@ import {
   signInEmailStartSchema,
   signInEmailVerifySchema,
 } from '../validators/auth.schema';
-import { deleteAccountSchema, joinRequestSchema } from '../validators/account.schema';
+import { deleteAccountSchema, groupChoiceSchema, joinRequestSchema, leaveGroupSchema } from '../validators/account.schema';
 import { endpointBodySchema, notifySchema, subscribeSchema } from '../validators/push.schema';
 import { authenticationVerifySchema, emptySchema } from '../validators/webauthn.schema';
 import { pushLimiter } from './push.routes';
@@ -175,8 +178,14 @@ meRouter.put('/notify', validate(notifySchema), asyncHandler(updateNotify));
 meRouter.get('/setup', requireMember, asyncHandler(getMySetup));
 meRouter.put('/prefs', validate(prefsSchema), asyncHandler(updatePrefs));
 // v17.5 (R80 AC1, design §40.1): Delete my account — what it will do, then do it (PIN or Face ID). Members only.
-meRouter.get('/delete-preview', requireMember, asyncHandler(getDeletePreview));
-meRouter.post('/delete', requireMember, signInLimiter, validate(deleteAccountSchema), asyncHandler(deleteAccount));
+// v17.6 (R81 AC7): someone with no group can delete their account too.
+meRouter.get('/delete-preview', requireMemberOrNoGroup, asyncHandler(getDeletePreview));
+meRouter.post('/delete', requireMemberOrNoGroup, signInLimiter, validate(deleteAccountSchema), asyncHandler(deleteAccount));
+// v17.6 (R81 AC5, design §41.4): leave the group, keep the account. The last member's PIN counts like sign-in.
+meRouter.get('/leave-preview', requireMember, asyncHandler(getLeavePreview));
+meRouter.post('/leave', requireMember, signInLimiter, validate(leaveGroupSchema), asyncHandler(leaveMyGroup));
 // v17.5 (R80 AC3–AC4, design §40.2): a pending account cancels its request or sends it to another group.
 meRouter.post('/join-request/cancel', asyncHandler(cancelJoinRequest));
 meRouter.put('/join-request', joinRequestLimiter, validate(joinRequestSchema), asyncHandler(changeJoinRequest));
+// v17.6 (R81 AC7, design §41.5): no group yet → join or create one. Same hourly limit (it reveals which codes exist).
+meRouter.post('/group', joinRequestLimiter, validate(groupChoiceSchema), asyncHandler(chooseGroup));
