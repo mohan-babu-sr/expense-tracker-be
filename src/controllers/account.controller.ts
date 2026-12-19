@@ -9,7 +9,18 @@ import { verifySecretWithLockout } from '../services/lockout';
 import { clearSessionCookie } from '../services/session';
 import { takeChallenge, verifyAuthentication } from '../services/webauthn';
 import type { UserDoc } from '../models/user.model';
-import type { ConfirmBody, DeleteAccountBody, GroupChoiceBody, JoinRequestBody, LeaveGroupBody } from '../validators/account.schema';
+import { Group } from '../models/group.model';
+import { todayIso } from '../services/date-utils';
+import { groupTabs } from '../services/family-sheet';
+import { toXlsx } from '../services/xlsx';
+import type {
+  ConfirmBody,
+  DeleteAccountBody,
+  ExportBody,
+  GroupChoiceBody,
+  JoinRequestBody,
+  LeaveGroupBody,
+} from '../validators/account.schema';
 import { userMe } from './auth.controller';
 
 /*
@@ -50,6 +61,37 @@ export async function deleteAccount(req: Request, res: Response): Promise<void> 
   await deleteMyAccount(user);
   clearSessionCookie(res);
   res.status(204).end();
+}
+
+// ---------- Export my data (v17.7 R82 AC1–AC3, design §42.3) ----------
+
+/** File-name part from the group name: lower case, letters / digits / "-", at most 30, "group" when nothing is left. */
+export function fileSlug(name: string): string {
+  const slug = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 30)
+    .replace(/-+$/, '');
+  return slug || 'group';
+}
+
+/**
+ * POST /api/me/export { pin } | { passkey } + appVersion → the whole group as one Excel file (any active member;
+ * requireMember + 5 an hour in the route). The PIN is in the body, so it is a POST; the client saves the answer as a
+ * Blob. `no-store`: the file holds everyone's salaries and must not stay in a cache.
+ */
+export async function exportMyData(req: Request, res: Response): Promise<void> {
+  const user = req.user!;
+  const body = req.body as ExportBody;
+  await confirmIdentity(req, res, user, body);
+  const group = await Group.findById(req.groupId, { name: 1, code: 1 }).lean();
+  if (!group) throw new HttpError(404, 'Group not found');
+  const file = toXlsx(await groupTabs(group, { forUser: { user, appVersion: body.appVersion } }));
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.setHeader('Content-Disposition', `attachment; filename="expense-tracker-${fileSlug(group.name)}-${todayIso()}.xlsx"`);
+  res.setHeader('Cache-Control', 'no-store');
+  res.send(file);
 }
 
 // ---------- leave the group (v17.6 R81 AC5, design §41.4) ----------

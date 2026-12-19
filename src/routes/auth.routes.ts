@@ -34,10 +34,12 @@ import {
   changeJoinRequest,
   chooseGroup,
   deleteAccount,
+  exportMyData,
   getDeletePreview,
   getLeavePreview,
   leaveMyGroup,
 } from '../controllers/account.controller';
+import { sendFeedback } from '../controllers/feedback.controller';
 import { asyncHandler } from '../middleware/async-handler';
 import { objectIdParam } from '../middleware/object-id-param';
 import { requireAuth, requireMember, requireMemberOrNoGroup, requireUser } from '../middleware/auth';
@@ -60,7 +62,14 @@ import {
   signInEmailStartSchema,
   signInEmailVerifySchema,
 } from '../validators/auth.schema';
-import { deleteAccountSchema, groupChoiceSchema, joinRequestSchema, leaveGroupSchema } from '../validators/account.schema';
+import {
+  deleteAccountSchema,
+  exportSchema,
+  groupChoiceSchema,
+  joinRequestSchema,
+  leaveGroupSchema,
+} from '../validators/account.schema';
+import { feedbackSchema } from '../validators/feedback.schema';
 import { endpointBodySchema, notifySchema, subscribeSchema } from '../validators/push.schema';
 import { authenticationVerifySchema, emptySchema } from '../validators/webauthn.schema';
 import { pushLimiter } from './push.routes';
@@ -152,6 +161,33 @@ const joinRequestLimiter = rateLimit({
   message: { message: 'Too many tries. Please wait an hour and try again.' },
 });
 
+/**
+ * Export my data (v17.7 R82 AC3, design §42.3): 5 files an hour per person. Every request counts — each one builds the
+ * whole group's workbook, and the PIN check behind it is also covered by the sign-in lockout.
+ */
+const exportLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  limit: 5,
+  keyGenerator: (req) => `export:${String(req.user!._id)}`,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  message: { message: 'Too many downloads. Try again in an hour.' },
+});
+
+/**
+ * Send feedback (v17.7 R82 AC7, design §42.4): 5 a day per person. Only messages that were really sent count
+ * (failed checks don't), so a typo never uses up the day.
+ */
+const feedbackLimiter = rateLimit({
+  windowMs: 24 * 60 * 60 * 1000,
+  limit: 5,
+  keyGenerator: (req) => `feedback:${String(req.user!._id)}`,
+  skipFailedRequests: true,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  message: { message: "You've sent 5 today. Try again tomorrow." },
+});
+
 /** /api/me — the signed-in user's own account (R13 AC4). */
 export const meRouter = Router();
 meRouter.param('id', objectIdParam); // v13.4: malformed id → 404
@@ -181,6 +217,10 @@ meRouter.put('/prefs', validate(prefsSchema), asyncHandler(updatePrefs));
 // v17.6 (R81 AC7): someone with no group can delete their account too.
 meRouter.get('/delete-preview', requireMemberOrNoGroup, asyncHandler(getDeletePreview));
 meRouter.post('/delete', requireMemberOrNoGroup, signInLimiter, validate(deleteAccountSchema), asyncHandler(deleteAccount));
+// v17.7 (R82 AC1–AC3, design §42.3): Export my data — the whole group as one Excel file (PIN or Face ID).
+meRouter.post('/export', requireMember, exportLimiter, validate(exportSchema), asyncHandler(exportMyData));
+// v17.7 (R82 AC7): Send feedback — members and people with no group (pending → 403: they have Write to us).
+meRouter.post('/feedback', requireMemberOrNoGroup, validate(feedbackSchema), feedbackLimiter, asyncHandler(sendFeedback));
 // v17.6 (R81 AC5, design §41.4): leave the group, keep the account. The last member's PIN counts like sign-in.
 meRouter.get('/leave-preview', requireMember, asyncHandler(getLeavePreview));
 meRouter.post('/leave', requireMember, signInLimiter, validate(leaveGroupSchema), asyncHandler(leaveMyGroup));

@@ -1,13 +1,18 @@
 import type { Types } from 'mongoose';
+import { Budget } from '../models/budget.model';
 import { Category } from '../models/category.model';
 import { Expense, PAYMENT_METHOD_LABELS } from '../models/expense.model';
 import { MonthNote } from '../models/month-note.model';
+import { Passkey } from '../models/passkey.model';
+import { PushSubscription } from '../models/push-subscription.model';
 import { RegularItem, type IRegularItem } from '../models/regular-item.model';
 import { Salary } from '../models/salary.model';
+import { SavingsGoal } from '../models/savings-goal.model';
 import { Upcoming, type Repeat } from '../models/upcoming.model';
-import { User } from '../models/user.model';
+import { User, type UserRole, type UserStatus } from '../models/user.model';
 import { excludedCategoryOf } from './counted';
 import { addMonths, currentMonth, toIsoDate, todayIso } from './date-utils';
+import { maskMobile } from './mask';
 import { nextDueMonth, round2 } from './plan';
 import { getSavings } from './savings';
 
@@ -15,6 +20,8 @@ import { getSavings } from './savings';
  * The family sheet (R29 AC4, design §17.2): ready-made tabs for the Google Apps Script, which only writes them.
  * All business rules (savings, due months, labels) stay here in TypeScript, so changing a column is a server deploy,
  * not a re-pasted script.
+ * v17.7 (R82, design §42.1): the same tabs feed Export my data (`groupTabs` with `forUser`, written by services/xlsx.ts),
+ * plus the export's own tabs at the end of this file. Without `forUser` the output is exactly the family sheet.
  */
 export type ColumnType = 'text' | 'number' | 'money' | 'date' | 'month';
 export type Cell = string | number | null;
@@ -45,13 +52,40 @@ const inr = (n: number) =>
   `₹${n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 export async function familySheet(group: { _id: Types.ObjectId; name: string; code: string }): Promise<FamilySheet> {
+  const generatedAt = new Date().toISOString();
+  return { generatedAt, group: { name: group.name, code: group.code }, tabs: await groupTabs(group) };
+}
+
+/** v17.7 (R82 AC2, design §42.1): who the Export my data file is for, and the app version they used. */
+export interface ExportFor {
+  user: {
+    _id: Types.ObjectId;
+    name: string;
+    mobile: string;
+    email: string | null;
+    joinedAt: Date | null;
+    consentAt: Date | null;
+    createdAt?: Date;
+  };
+  appVersion: string;
+}
+
+/**
+ * The group's tabs. Without `forUser` = exactly the family sheet's tabs (the Google script, R29 AC4 — QA pins its
+ * names and headers). With `forUser` (Export my data, R82 AC2) = the same shared tabs plus the export's own ones, in
+ * the order of design §42.1, "Notes" titled "Shared notes", and an About tab for the export.
+ */
+export async function groupTabs(
+  group: { _id: Types.ObjectId; name: string; code: string },
+  opts: { forUser?: ExportFor } = {},
+): Promise<SheetTab[]> {
   const groupId = group._id;
   const [expenses, categories, savings, items, upcoming, salaries, excluded, notes] = await Promise.all([
     Expense.find({ groupId, deletedAt: null })
       .sort({ date: -1, _id: -1 })
       .populate<{ user: { name: string } | null }>('user', 'name')
       .lean(),
-    Category.find({ groupId }, { name: 1 }).lean(),
+    Category.find({ groupId }, { name: 1, isDefault: 1, isSystem: 1 }).lean(),
     getSavings(groupId),
     RegularItem.find({ groupId, deletedAt: null }).sort({ name: 1 }).lean(),
     Upcoming.find({ groupId, deletedAt: null }).sort({ dueDate: 1 }).lean(),
@@ -68,20 +102,46 @@ export async function familySheet(group: { _id: Types.ObjectId; name: string; co
   const categoryName = new Map(categories.map((c) => [c._id.toString(), c.name]));
   const catOf = (id: Types.ObjectId | null | undefined) => (id && categoryName.get(id.toString())) || '(No category)';
 
-  return {
-    generatedAt: new Date().toISOString(),
-    group: { name: group.name, code: group.code },
-    tabs: [
-      expensesTab(expenses, catOf, isCounted),
-      monthlySummaryTab(expenses.filter(isCounted), catOf),
-      await salaryPlanTab(savings, salaries),
-      savingsActivityTab(savings),
-      regularItemsTab(items),
-      upcomingTab(upcoming, catOf),
-      notesTab(notes),
-      aboutTab(group, expenses.length, savings.overall),
-    ],
-  };
+  const expensesSheet = expensesTab(expenses, catOf, isCounted);
+  const summary = monthlySummaryTab(expenses.filter(isCounted), catOf);
+  const salaryPlan = await salaryPlanTab(savings, salaries);
+  const activity = savingsActivityTab(savings);
+  const regular = regularItemsTab(items);
+  const upcomingSheet = upcomingTab(upcoming, catOf);
+  const shared = notesTab(notes);
+
+  const forUser = opts.forUser;
+  if (!forUser) {
+    return [expensesSheet, summary, salaryPlan, activity, regular, upcomingSheet, shared, aboutTab(group, expenses.length, savings.overall)];
+  }
+
+  const me = forUser.user._id;
+  const [goal, budgets, privateNotes, members, passkeys, pushDevices] = await Promise.all([
+    SavingsGoal.findOne({ groupId }).populate<{ updatedBy: { name: string } | null }>('updatedBy', 'name').lean(),
+    Budget.find({ groupId }).lean(),
+    // R82 AC2: the caller's OWN private notes only — never anyone else's.
+    MonthNote.find({ groupId, ownerId: me, text: { $ne: '' } }).sort({ month: -1 }).lean(),
+    // Only what members already see of each other (design §42.1): no email, mobile masked.
+    User.find({ groupId }, { name: 1, role: 1, status: 1, joinedAt: 1, createdAt: 1, mobile: 1 }).lean(),
+    Passkey.countDocuments({ userId: me }),
+    PushSubscription.countDocuments({ userId: me }),
+  ]);
+  return [
+    expensesSheet,
+    summary,
+    salaryPlan,
+    activity,
+    savingsGoalsTab(goal),
+    budgetsTab(budgets, catOf),
+    regular,
+    upcomingSheet,
+    categoriesTab(categories, excluded),
+    { ...shared, name: 'Shared notes' },
+    privateNotesTab(privateNotes),
+    membersTab(members),
+    myAccountTab(forUser.user, passkeys, pushDevices),
+    exportAboutTab(group, forUser.appVersion),
+  ];
 }
 
 type ExpenseRow = {
@@ -268,6 +328,107 @@ function aboutTab(group: { name: string; code: string }, expenseCount: number, o
       ['Expenses (all time)', String(expenseCount)],
       ['Overall savings', inr(overallSavings)],
       ['Source', 'Expense Tracker — monthly Google Drive backup (R29)'],
+    ],
+  };
+}
+
+// ---------- v17.7 — the export's own tabs (Export my data, R82 AC2, design §42.1) ----------
+
+/** "18 Dec 2026" in India time (NFR7). */
+const dayLabel = (d: Date) => d.toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', year: 'numeric' });
+
+function savingsGoalsTab(goal: { name: string; target: number; targetMonth: string | null; updatedBy: { name: string } | null } | null): SheetTab {
+  return {
+    name: 'Savings goals',
+    headers: ['Name', 'Target', 'Target month', 'Last changed by'],
+    types: ['text', 'money', 'month', 'text'],
+    rows: goal ? [[goal.name, goal.target, goal.targetMonth, goal.updatedBy?.name ?? 'Former member']] : [],
+  };
+}
+
+function budgetsTab(budgets: { categoryId: Types.ObjectId | null; amount: number }[], catOf: CatOf): SheetTab {
+  const rows = budgets
+    .map((b) => ({ overall: b.categoryId === null, name: b.categoryId === null ? 'Overall' : catOf(b.categoryId), amount: b.amount }))
+    // The overall budget first, then categories A–Z.
+    .sort((a, b) => Number(b.overall) - Number(a.overall) || a.name.localeCompare(b.name));
+  return {
+    name: 'Budgets',
+    headers: ['Category', 'Amount per month'],
+    types: ['text', 'money'],
+    rows: rows.map((r) => [r.name, r.amount]),
+  };
+}
+
+function categoriesTab(
+  categories: { _id: Types.ObjectId; name: string; isDefault?: boolean; isSystem?: boolean }[],
+  excluded: Types.ObjectId | null,
+): SheetTab {
+  return {
+    name: 'Categories',
+    headers: ['Name', 'Counted', 'Built in'],
+    types: ['text', 'text', 'text'],
+    rows: [...categories]
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map((c) => [c.name, excluded && c._id.equals(excluded) ? 'No' : 'Yes', c.isDefault || c.isSystem ? 'Yes' : 'No']),
+  };
+}
+
+/** The caller's own private month notes, one row per line (same split as the shared Notes tab). */
+function privateNotesTab(notes: { month: string; text: string }[]): SheetTab {
+  const rows: Cell[][] = [];
+  for (const n of notes) n.text.split('\n').forEach((line, i) => rows.push([n.month, i + 1, line]));
+  return { name: 'My private notes', headers: ['Month', 'Line', 'Text'], types: ['month', 'number', 'text'], rows };
+}
+
+const ROLE_LABELS: Record<UserRole, string> = { owner: 'Owner', member: 'Member' };
+const STATUS_LABELS: Record<UserStatus, string> = { active: 'Active', pending: 'Waiting to join', disabled: 'Disabled' };
+
+/** Everyone in the group, owner first. Mobile as members see it (last 5 digits, R74 AC7) — the caller's too. */
+function membersTab(
+  members: { name: string; role: UserRole; status: UserStatus; mobile: string; joinedAt?: Date | null; createdAt?: Date }[],
+): SheetTab {
+  const sorted = [...members].sort((a, b) => Number(b.role === 'owner') - Number(a.role === 'owner') || a.name.localeCompare(b.name));
+  return {
+    name: 'Members',
+    headers: ['Name', 'Role', 'Joined', 'Mobile', 'Status'],
+    types: ['text', 'text', 'date', 'text', 'text'],
+    rows: sorted.map((m) => {
+      const joined = m.status === 'pending' ? null : (m.joinedAt ?? m.createdAt ?? null);
+      return [m.name, ROLE_LABELS[m.role], joined ? todayIso(joined) : null, maskMobile(m.mobile), STATUS_LABELS[m.status]];
+    }),
+  };
+}
+
+/** The caller's own account — their full mobile and email (it is theirs); never the PIN or any key. */
+function myAccountTab(user: ExportFor['user'], passkeys: number, pushDevices: number): SheetTab {
+  const joined = user.joinedAt ?? user.createdAt ?? null;
+  return {
+    name: 'My account',
+    headers: ['Item', 'Value'],
+    types: ['text', 'text'],
+    rows: [
+      ['Name', user.name],
+      ['Mobile', user.mobile],
+      ['Email', user.email ?? 'None'],
+      ['Joined this group', joined ? dayLabel(joined) : ''],
+      ['Agreed to the Terms on', user.consentAt ? dayLabel(user.consentAt) : 'Before v17.3'],
+      ['Face ID devices', String(passkeys)],
+      ['Notification devices', String(pushDevices)],
+    ],
+  };
+}
+
+function exportAboutTab(group: { name: string }, appVersion: string): SheetTab {
+  const made = new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short' });
+  return {
+    name: 'About',
+    headers: ['Item', 'Value'],
+    types: ['text', 'text'],
+    rows: [
+      ['Group', group.name],
+      ['Made on', `${made} IST`],
+      ['App version', appVersion],
+      ['Source', 'Expense Tracker — Export my data'],
     ],
   };
 }

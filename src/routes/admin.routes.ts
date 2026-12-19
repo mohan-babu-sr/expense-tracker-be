@@ -14,6 +14,7 @@ import {
   removeUserPasskeys,
   resetUserPin,
 } from '../controllers/admin.controller';
+import { deleteFeedback, listFeedback, markFeedbackRead } from '../controllers/feedback.controller';
 import { asyncHandler } from '../middleware/async-handler';
 import { objectIdParam } from '../middleware/object-id-param';
 import { requireAdmin, requireAuth } from '../middleware/auth';
@@ -26,6 +27,7 @@ import {
   resetPinSchema,
   updateUserSchema,
 } from '../validators/admin.schema';
+import { feedbackListQuerySchema, feedbackReadSchema } from '../validators/feedback.schema';
 
 /** /api/admin — design §8.3, R13 AC5–AC6. */
 export const adminRouter = Router();
@@ -57,3 +59,8 @@ adminRouter.post('/users/:id/disable', asyncHandler(disableUser));
 adminRouter.post('/users/:id/enable', asyncHandler(enableUser));
 adminRouter.delete('/users/:id/passkeys', asyncHandler(removeUserPasskeys)); // R26 AC9
 adminRouter.delete('/users/:id/email', asyncHandler(removeUserEmail)); // R61 AC9
+
+// v17.7 (R82 AC8, design §42.4): what people sent with Send feedback. The tab's unread badge comes from the list.
+adminRouter.get('/feedback', validate(feedbackListQuerySchema, 'query'), asyncHandler(listFeedback));
+adminRouter.post('/feedback/read', validate(feedbackReadSchema), asyncHandler(markFeedbackRead));
+adminRouter.delete('/feedback/:id', asyncHandler(deleteFeedback));

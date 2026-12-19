@@ -1,6 +1,7 @@
 import type { AuthenticationResponseJSON } from '@simplewebauthn/server';
 import { z } from 'zod';
 import { enteredSecret, groupCode, groupName } from './auth.schema';
+import { appVersionSchema as appVersion } from './feedback.schema';
 import { credentialResponse } from './webauthn.schema';
 
 /**
@@ -34,3 +35,13 @@ export const groupChoiceSchema = z.discriminatedUnion('mode', [
   z.strictObject({ mode: z.literal('join'), code: groupCode }),
 ]);
 export type GroupChoiceBody = z.infer<typeof groupChoiceSchema>;
+
+/**
+ * POST /me/export (v17.7 R82 AC1, design §42.3): the same PIN / passkey confirmation **plus** the app version the
+ * client runs (for the file's About tab). Strict: extra fields → 400.
+ */
+export const exportSchema = z.union([
+  z.strictObject({ pin: enteredSecret, appVersion }),
+  z.strictObject({ passkey: credentialResponse, appVersion }),
+]);
+export type ExportBody = ConfirmBody & { appVersion: string };

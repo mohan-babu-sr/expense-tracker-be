@@ -3,6 +3,7 @@ import { Budget } from '../models/budget.model';
 import { Category } from '../models/category.model';
 import { EmailCode } from '../models/email-code.model';
 import { Expense } from '../models/expense.model';
+import { Feedback } from '../models/feedback.model';
 import { ExtraIncome } from '../models/extra-income.model';
 import { Group } from '../models/group.model';
 import { MonthNote } from '../models/month-note.model';
@@ -110,6 +111,7 @@ export async function removeAccount(user: UserDoc): Promise<void> {
   await Promise.all([
     MonthNote.deleteMany({ ownerId: userId }), // private notes only (shared ones have ownerId null)
     Passkey.deleteMany({ userId }),
+    Feedback.deleteMany({ userId }), // v17.7 (R82 AC8): their feedback goes with the account
     removeSubscriptionsOf(userId),
     WebauthnChallenge.deleteMany({ userId }),
     EmailCode.deleteMany(user.email ? { $or: [{ userId }, { email: user.email }] } : { userId }),
