@@ -2,8 +2,7 @@ import type { Types } from 'mongoose';
 import { Category } from '../models/category.model';
 import { Expense } from '../models/expense.model';
 import { PushLog } from '../models/push-log.model';
-import { PushSubscription } from '../models/push-subscription.model';
-import { User, type UserDoc } from '../models/user.model';
+import { forEachGroupWithDevices, mapLimit, SEND_AT_ONCE } from './batch';
 import { getBudgetStatuses } from './budget-status';
 import { countedOnly, excludedCategoryOf, notCountedOnly } from './counted';
 import { MONTH_NAMES, addMonths, monthRange, todayIso } from './date-utils';
@@ -130,22 +129,15 @@ export async function runMonthRecap({ dryRun = false, date = todayIso() } = {}):
   if (dryRun) summary.preview = [];
   if (!month) return summary;
 
-  const withDevices = await PushSubscription.distinct('userId');
-  const users = await User.find({ _id: { $in: withDevices }, status: 'active', groupId: { $ne: null }, 'notify.recap': { $ne: false } });
-  summary.users = users.length;
-
-  const byGroup = new Map<string, UserDoc[]>();
-  // v17.6 (R81): `groupId: { $ne: null }` above — someone with no group yet has no group data to tell about.
-  for (const u of users) byGroup.set(u.groupId!.toString(), [...(byGroup.get(u.groupId!.toString()) ?? []), u]);
-
-  for (const members of byGroup.values()) {
-    const recap = await monthRecap(members[0].groupId!, month);
+  // One group at a time with a cursor (v17.8, R83 AC3); v17.6 (R81): members only — no group, no recap.
+  summary.users = await forEachGroupWithDevices({ status: 'active', 'notify.recap': { $ne: false } }, async (groupId, members) => {
+    const recap = await monthRecap(groupId, month);
     if (!recap) {
       summary.skipped += members.length;
-      continue;
+      return;
     }
     const message = recapMessage(recap);
-    for (const user of members) {
+    await mapLimit(members, SEND_AT_ONCE, async (user) => {
       const key = `rec:${user._id.toString()}:${month}`;
       if (dryRun) {
         if (await PushLog.exists({ key })) summary.skipped++;
@@ -153,13 +145,13 @@ export async function runMonthRecap({ dryRun = false, date = todayIso() } = {}):
           summary.notified++;
           summary.preview!.push({ userId: user.id as string, title: message.title, body: message.body, url: message.url });
         }
-        continue;
+        return;
       }
       try {
         const result = await sendOnce(key, user._id, message);
         if (!result) {
           summary.skipped++;
-          continue;
+          return;
         }
         summary.notified++;
         summary.sent += result.sent;
@@ -169,7 +161,7 @@ export async function runMonthRecap({ dryRun = false, date = todayIso() } = {}):
         console.error(`Month recap for user ${user.id} failed:`, (err as Error).message);
         summary.failed++;
       }
-    }
-  }
+    });
+  });
   return summary;
 }

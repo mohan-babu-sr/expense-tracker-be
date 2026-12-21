@@ -14,6 +14,7 @@ import {
   removeUserPasskeys,
   resetUserPin,
 } from '../controllers/admin.controller';
+import { getActivity, getActivityUnseen, markActivitySeen } from '../controllers/activity.controller';
 import { deleteFeedback, listFeedback, markFeedbackRead } from '../controllers/feedback.controller';
 import { asyncHandler } from '../middleware/async-handler';
 import { objectIdParam } from '../middleware/object-id-param';
@@ -27,6 +28,7 @@ import {
   resetPinSchema,
   updateUserSchema,
 } from '../validators/admin.schema';
+import { activityQuerySchema } from '../validators/activity.schema';
 import { feedbackListQuerySchema, feedbackReadSchema } from '../validators/feedback.schema';
 
 /** /api/admin — design §8.3, R13 AC5–AC6. */
@@ -64,3 +66,7 @@ adminRouter.delete('/users/:id/email', asyncHandler(removeUserEmail)); // R61 AC
 adminRouter.get('/feedback', validate(feedbackListQuerySchema, 'query'), asyncHandler(listFeedback));
 adminRouter.post('/feedback/read', validate(feedbackReadSchema), asyncHandler(markFeedbackRead));
 adminRouter.delete('/feedback/:id', asyncHandler(deleteFeedback));
+// v17.8 (R83 AC7–AC9, design §43.8): Activity — backups, daily reminders, exports and server errors.
+adminRouter.get('/activity', validate(activityQuerySchema, 'query'), asyncHandler(getActivity));
+adminRouter.get('/activity/unseen', asyncHandler(getActivityUnseen));
+adminRouter.post('/activity/seen', asyncHandler(markActivitySeen));

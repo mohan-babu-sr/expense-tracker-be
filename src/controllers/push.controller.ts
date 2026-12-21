@@ -5,6 +5,9 @@ import { runMonthRecap } from '../services/month-recap';
 import { HttpError } from '../middleware/error-handler';
 import { MAX_PUSH_SUBSCRIPTIONS_PER_USER, PushSubscription } from '../models/push-subscription.model';
 import { User } from '../models/user.model';
+import { alert, maskText } from '../services/alerts';
+import { recordRun, finishRun } from '../services/job-runs';
+import { todayIso } from '../services/date-utils';
 import { sendToEndpoint } from '../services/push';
 import { keyMatches } from '../services/secret';
 import type { DailyQuery, EndpointBody, NotifyBody, SubscribeBody } from '../validators/push.schema';
@@ -76,19 +79,59 @@ export async function testPush(req: Request, res: Response): Promise<void> {
 }
 
 /**
- * POST /api/push/daily — the daily Upcoming reminders (R28 AC3), called by cron-job.org at 09:00 IST with the
- * `X-Cron-Key` header. `?dryRun=1` sends and records nothing and returns what would be sent (tests).
- * Safe to call more than once a day: already-sent reminders are skipped (design §16.2).
+ * POST /api/push/daily — the daily Upcoming reminders (R28 AC3) + the month recap (R32), called by cron-job.org at
+ * 09:00 IST with the `X-Cron-Key` header. Safe to call more than once a day: already-sent reminders are skipped
+ * (design §16.2).
+ *
+ * v17.8 (R83 AC3, design §43.3): answers **202 at once** and runs in the background, so a slow run (many groups, a
+ * slow push service) never makes cron-job.org time out. One run at a time per server: a call during a run → 202
+ * `{ started: false, running: true }`. The summary goes to the server log and Admin › Activity (`daily` row).
+ * `?dryRun=1` (tests) still runs, waits and answers the summary, and records nothing.
  */
+let running: Promise<void> | null = null;
+
 export async function daily(req: Request, res: Response): Promise<void> {
   if (!env.PUSH_ENABLED || !env.PUSH_CRON_KEY) throw pushDisabled();
   if (!keyMatches(req.get('x-cron-key'), env.PUSH_CRON_KEY)) throw new HttpError(401, 'Wrong or missing cron key');
   const { dryRun, date } = req.query as unknown as DailyQuery;
   if (date && !env.PUSH_DRY_RUN) throw new HttpError(400, '`date` is only allowed on a test server');
-  const reminders = await runDaily({ dryRun, date });
-  // R32 (v10): the month recap rides on the same daily job — days 1–7 only, once per member per month.
-  const recap = await runMonthRecap({ dryRun, date });
-  res.json({ ...reminders, recap });
+  if (dryRun) {
+    const reminders = await runDaily({ dryRun, date });
+    const recap = await runMonthRecap({ dryRun, date });
+    res.json({ ...reminders, recap });
+    return;
+  }
+  if (running) {
+    res.status(202).json({ started: false, running: true });
+    return;
+  }
+  const day = date ?? todayIso();
+  running = dailyInBackground(day).finally(() => {
+    running = null;
+  });
+  res.status(202).json({ started: true, date: day });
+}
+
+/** The real run, after the 202. Never throws: its outcome is the Activity row + the log (+ the owner's alert). */
+async function dailyInBackground(date: string): Promise<void> {
+  const startedAt = Date.now();
+  const runId = await recordRun('daily', 'running');
+  try {
+    const reminders = await runDaily({ date });
+    // R32 (v10): the month recap rides on the same daily job — days 1–7 only, once per member per month.
+    const recap = await runMonthRecap({ date });
+    console.log('[daily]', JSON.stringify({ ...reminders, recap }));
+    const sent = reminders.sent + recap.sent;
+    const failed = reminders.failed + recap.failed;
+    await finishRun(runId, failed > 0 ? 'problems' : 'done', { sent, failed, recap: recap.notified, ms: Date.now() - startedAt });
+    // Every notification failed: most likely the push keys or the push services, not one old phone (design §43.3).
+    if (failed > 0 && sent === 0) void alert('Daily run sent nothing', new Error(`${failed} notifications failed, none was sent`), 'daily run');
+  } catch (err) {
+    const reason = err instanceof Error ? maskText(err.message).slice(0, 300) : 'Unknown error';
+    const errorName = err instanceof Error ? err.name : 'Error';
+    void alert('Daily run failed', err, 'daily run'); // logged + emailed + an Activity error row (R83 AC5)
+    await finishRun(runId, 'failed', { reason, errorName, ms: Date.now() - startedAt });
+  }
 }
 
 /** PUT /api/me/notify — what I want notifications about, for all my devices (R28 AC2, R32). */

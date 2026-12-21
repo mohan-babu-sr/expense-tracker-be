@@ -5,7 +5,12 @@
  *   npm run db:restore -- --file ./expense-tracker-backup-2026-12-20.json.gz.enc --to expense_tracker_restore_20261220
  *
  * Since v17.3 backups are encrypted (`.json.gz.enc`, R78 AC6, design §38.7): the script needs BACKUP_ENCRYPTION_KEY
- * (server/.env or the shell). Older plain `.json.gz` files still restore without it.
+ * (server/.env or the shell). Older plain `.json.gz` files still restore without it. Both encrypted layouts are read
+ * (layout 1 up to v17.7, layout 2 = streamed, v17.8+, design §43.1).
+ *
+ * Check a file without touching any database (opens it, prints what it holds — v17.8, also used by QA):
+ *
+ *   npm run db:restore -- --file ./expense-tracker-backup-2026-12-27.json.gz.enc --check
  *
  * Safety: the target must end in `_restore_YYYYMMDD` and must not exist yet, so the live database can never be
  * written by this script (same idea as `db:copy`). To go live with it, point MONGODB_DB_NAME at it (README).
@@ -63,6 +68,13 @@ function readBackup(file: string): BackupFile {
 
 async function main(): Promise<void> {
   const file = readArg('file');
+  if (process.argv.includes('--check')) {
+    const backup = readBackup(file);
+    console.log(`Backup from ${backup.createdAt}: ${Object.keys(backup.collections).length} collections`);
+    for (const [name, docs] of Object.entries(backup.collections)) console.log(`  ${name}: ${docs.length} documents`);
+    console.log('The file opens and reads correctly. Nothing was written.');
+    return;
+  }
   const toName = readArg('to');
   if (!DB_NAME_PATTERN.test(toName)) throw new Error(`Invalid database name "${toName}"`);
   if (!RESTORE_TARGET.test(toName)) {
@@ -112,4 +124,4 @@ main()
     console.error('❌', err instanceof Error ? err.message : err);
     process.exitCode = 1;
   })
-  .finally(() => mongoose.disconnect());
+  .finally(() => mongoose.disconnect()); // a no-op after --check (never connected)

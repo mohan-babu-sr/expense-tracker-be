@@ -72,3 +72,44 @@ export function emailChangedNotice(to: string, newEmail: string): MailMessage {
   ];
   return { to, subject: `Your ${APP} email was changed`, text: `${lines.join('\n\n')}\n\n${APP}`, html: layout('Your email was changed', lines) };
 }
+
+/** The facts in an error alert (R83 AC5, design §43.4) — already masked and cut by services/alerts.ts. */
+export interface AlertFacts {
+  title: string;
+  /** India time, e.g. "21 Dec 2026, 14:05 IST". */
+  time: string;
+  version: string;
+  where: string | null;
+  errorName: string | null;
+  message: string | null;
+  stack: string[];
+}
+
+/** v17.8: an error alert to the owner's ALERT_EMAIL. No personal data ever reaches it (alerts.ts masks first). */
+export function alertMail(to: string, f: AlertFacts): MailMessage {
+  const rows: [string, string][] = [
+    ['When', f.time],
+    ['Where', f.where ?? '—'],
+    ['Error', [f.errorName, f.message].filter(Boolean).join(': ') || '—'],
+    ['App version', f.version],
+  ];
+  const hint = 'The same error is emailed at most once an hour. Admin › Activity shows how often it happened.';
+  const text =
+    `${f.title}\n\n${rows.map(([k, v]) => `${k}: ${v}`).join('\n')}\n\n` +
+    (f.stack.length ? `First lines:\n${f.stack.join('\n')}\n\n` : '') +
+    `${hint}\n\n${APP}`;
+  const cell = 'padding:4px 12px 4px 0;font-size:14px;vertical-align:top';
+  const html =
+    '<div style="font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;max-width:560px;margin:0 auto;padding:24px">' +
+    `<h1 style="margin:0 0 16px;font-size:18px;color:#111">${escapeHtml(f.title)}</h1>` +
+    '<table style="border-collapse:collapse;margin:0 0 16px">' +
+    rows.map(([k, v]) => `<tr><td style="${cell};color:#666">${escapeHtml(k)}</td><td style="${cell};color:#111">${escapeHtml(v)}</td></tr>`).join('') +
+    '</table>' +
+    (f.stack.length
+      ? `<pre style="margin:0 0 16px;padding:12px;background:#f4f4f5;border-radius:8px;font-size:12px;line-height:1.4;white-space:pre-wrap;color:#333">${escapeHtml(f.stack.join('\n'))}</pre>`
+      : '') +
+    `<p style="margin:0 0 12px;font-size:13px;line-height:1.5;color:#555">${escapeHtml(hint)}</p>` +
+    `<p style="margin:24px 0 0;font-size:12px;color:#888">${APP}</p>` +
+    '</div>';
+  return { to, subject: `[${APP}] ${f.title}`, text, html };
+}

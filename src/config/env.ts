@@ -115,6 +115,11 @@ const envSchema = z.object({
       .transform((v) => v === '1' || v === 'true'),
   ),
   MAIL_OUTBOX_FILE: z.preprocess(blankAsUnset, z.string().trim().min(1).optional()),
+  /**
+   * v17.8 (R83 AC5, design §43.4): where server error alerts go (the owner's address). Unset → errors are only logged
+   * and the Activity row says "Not emailed".
+   */
+  ALERT_EMAIL: z.preprocess(blankAsUnset, z.email('ALERT_EMAIL must be an email address').optional()),
   /** Tests only (v17.2, design §37.4): with PUSH_DRY_RUN, each push is appended here as a JSON line for QA to read. */
   PUSH_OUTBOX_FILE: z.preprocess(blankAsUnset, z.string().trim().min(1).optional()),
 });

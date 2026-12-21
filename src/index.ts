@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import { env } from './config/env'; // first import: loads & validates .env
 import { connectDb } from './config/db';
 import { createApp } from './app';
+import { alert } from './services/alerts';
 import { seedAdmin } from './services/seed';
 
 /**
@@ -14,6 +15,16 @@ async function syncIndexes(): Promise<void> {
     if (Array.isArray(names) && names.length) console.log(`Indexes: dropped old ${model} indexes ${names.join(', ')}`);
   }
 }
+
+/*
+ * v17.8 (R83 AC5, design §43.4): crashes reach the owner too.
+ * - A promise nobody awaited that fails: alerted and logged; the server keeps running (one bad background task
+ *   shouldn't take every user offline — before, Node stopped the process).
+ * - An uncaught exception: the monitor hook only watches (Node still stops the process, and Render restarts it), so
+ *   the email may not get out before the exit; the log and the uptime monitor still show it.
+ */
+process.on('unhandledRejection', (reason) => void alert('Server crash', reason, 'background task'));
+process.on('uncaughtExceptionMonitor', (err) => void alert('Server crash', err, 'uncaught exception'));
 
 // Start-up order (design §3, §8): env → connect DB → sync indexes → seed admin → listen.
 // (Default categories are now seeded per group when a group is created — R13 AC10.)

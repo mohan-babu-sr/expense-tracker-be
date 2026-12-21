@@ -50,7 +50,7 @@ To generate a secret: `node -e "console.log(require('crypto').randomBytes(48).to
 | `npm run build` | Compiles TypeScript into `dist/` |
 | `npm start` | Runs the compiled server (`node dist/index.js`) |
 | `npm run db:copy -- --from expense_tracker --to expense_tracker_dev` | Copies a database. The target must end in `_dev` (it is replaced) or `_backup_YYYYMMDD` (it must not exist yet). |
-| `npm run db:restore -- --file <backup.json.gz> --to expense_tracker_restore_YYYYMMDD` | Restores a Drive backup into a **new** database. Restored members must have their PIN reset by the admin. |
+| `npm run db:restore -- --file <backup.json.gz> --to expense_tracker_restore_YYYYMMDD` | Restores a Drive backup into a **new** database. Restored members must have their PIN reset by the admin. Add `--check` instead of `--to` to only open the file and list what it holds (no database touched). |
 | `npm run migrate:v2` / `migrate:v3` / `migrate:v4` | One-time data migrations from earlier versions. Each one does a dry run unless you add `-- --apply`. |
 
 On Windows PowerShell, call `npm.cmd run <script> -- --flags`. Plain `npm` can drop the flags after `--`.

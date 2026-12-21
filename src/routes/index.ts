@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import mongoose from 'mongoose';
+import { env } from '../config/env';
 import { requireAuth, requireMember } from '../middleware/auth';
 import { adminRouter } from './admin.routes';
 import { authRouter, meRouter } from './auth.routes';
@@ -17,13 +18,29 @@ import { webauthnRouter } from './webauthn.routes';
 export const apiRouter = Router();
 
 /**
- * GET /api/health — dev check.
- * `db` comes from mongoose's readyState (1 = connected).
+ * GET /api/health — the uptime monitor's check (v17.8 R83 AC4, design §43.4; every 5 minutes, also keeps the free
+ * server awake). `db` comes from mongoose's readyState (1 = connected) — no database query. Not connected → 503, so
+ * the monitor tells the owner when the app OR its database is down.
  */
 apiRouter.get('/health', (_req, res) => {
-  const db = mongoose.connection.readyState === 1 ? 'connected' : 'disconnected';
-  res.json({ status: 'ok', db });
+  if (mongoose.connection.readyState !== 1) {
+    res.status(503).json({ status: 'down', db: 'disconnected' });
+    return;
+  }
+  res.json({ status: 'ok', db: 'connected' });
 });
+
+/**
+ * Test only (v17.8 design §43.7): GET /api/test/boom throws, so QA can check the error alert. Mounted only with
+ * QA_HOOKS=1 (set only by tools/qa), never in production, and only on a database whose name ends in `_dev`.
+ * `?tag=` (letters only) goes into the message, so each test run is a new error (the hourly dedupe would hide it).
+ */
+if (env.NODE_ENV !== 'production' && process.env.QA_HOOKS === '1' && (env.MONGODB_DB_NAME ?? '').endsWith('_dev')) {
+  apiRouter.get('/test/boom', (req) => {
+    const tag = typeof req.query['tag'] === 'string' ? req.query['tag'].replace(/[^a-z]/gi, '').slice(0, 20) : '';
+    throw new Error(`Boom from the test route ${tag}`.trim());
+  });
+}
 
 apiRouter.use('/auth', authRouter);
 apiRouter.use('/me', meRouter);

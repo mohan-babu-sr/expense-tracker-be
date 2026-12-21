@@ -73,6 +73,7 @@ import { feedbackSchema } from '../validators/feedback.schema';
 import { endpointBodySchema, notifySchema, subscribeSchema } from '../validators/push.schema';
 import { authenticationVerifySchema, emptySchema } from '../validators/webauthn.schema';
 import { pushLimiter } from './push.routes';
+import { recordRun } from '../services/job-runs';
 
 /**
  * The account a sign-in / register request is about: normalized mobile, the email (register/verify, R61), or the
@@ -172,6 +173,11 @@ const exportLimiter = rateLimit({
   standardHeaders: 'draft-8',
   legacyHeaders: false,
   message: { message: 'Too many downloads. Try again in an hour.' },
+  // v17.8 (R83 AC8): a refused download is an Activity row too (the group only, reason `limit`).
+  handler: (req, res, _next, options) => {
+    void recordRun('export', 'refused', { groupId: req.groupId ?? null, details: { reason: 'limit' } });
+    res.status(options.statusCode).json(options.message);
+  },
 });
 
 /**

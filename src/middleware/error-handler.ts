@@ -1,4 +1,5 @@
 import type { NextFunction, Request, Response } from 'express';
+import { alert, maskWhere } from '../services/alerts';
 
 /**
  * An error that carries an HTTP status (e.g. 404, 409) and optional field errors.
@@ -22,7 +23,7 @@ export class HttpError extends Error {
  * Unexpected errors are logged and hidden behind a generic 500 message.
  * Express recognises error middleware by its 4 parameters, so `_next` must stay.
  */
-export function errorHandler(err: unknown, _req: Request, res: Response, _next: NextFunction): void {
+export function errorHandler(err: unknown, req: Request, res: Response, _next: NextFunction): void {
   if (err instanceof HttpError) {
     res.status(err.status).json({ message: err.message, errors: err.errors, ...err.extra });
     return;
@@ -53,6 +54,7 @@ export function errorHandler(err: unknown, _req: Request, res: Response, _next: 
     return;
   }
 
-  console.error(err);
+  // v17.8 (R83 AC5): the owner hears about it — logged, an Activity row, and an email once an hour per error.
+  void alert('Server error', err, maskWhere(req.method, req.originalUrl));
   res.status(500).json({ message: 'Something went wrong. Please try again.' });
 }

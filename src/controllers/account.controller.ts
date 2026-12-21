@@ -12,6 +12,7 @@ import type { UserDoc } from '../models/user.model';
 import { Group } from '../models/group.model';
 import { todayIso } from '../services/date-utils';
 import { groupTabs } from '../services/family-sheet';
+import { recordRun } from '../services/job-runs';
 import { toXlsx } from '../services/xlsx';
 import type {
   ConfirmBody,
@@ -84,14 +85,30 @@ export function fileSlug(name: string): string {
 export async function exportMyData(req: Request, res: Response): Promise<void> {
   const user = req.user!;
   const body = req.body as ExportBody;
-  await confirmIdentity(req, res, user, body);
-  const group = await Group.findById(req.groupId, { name: 1, code: 1 }).lean();
-  if (!group) throw new HttpError(404, 'Group not found');
-  const file = toXlsx(await groupTabs(group, { forUser: { user, appVersion: body.appVersion } }));
-  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-  res.setHeader('Content-Disposition', `attachment; filename="expense-tracker-${fileSlug(group.name)}-${todayIso()}.xlsx"`);
-  res.setHeader('Cache-Control', 'no-store');
-  res.send(file);
+  // v17.8 (R83 AC8, design §43.8): every export leaves an Activity row with the group only — never the person.
+  const groupId = req.groupId ?? null;
+  try {
+    await confirmIdentity(req, res, user, body);
+  } catch (err) {
+    // A wrong PIN / Face ID answer (400) or a PIN locked by wrong tries (423) → Refused.
+    if (err instanceof HttpError) void recordRun('export', 'refused', { groupId, details: { reason: err.status === 423 ? 'locked' : 'wrongProof' } });
+    throw err;
+  }
+  const startedAt = Date.now();
+  try {
+    const group = await Group.findById(req.groupId, { name: 1, code: 1 }).lean();
+    if (!group) throw new HttpError(404, 'Group not found');
+    const file = toXlsx(await groupTabs(group, { forUser: { user, appVersion: body.appVersion } }));
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="expense-tracker-${fileSlug(group.name)}-${todayIso()}.xlsx"`);
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(file);
+    void recordRun('export', 'done', { groupId, endedAt: new Date(), details: { bytes: file.length, ms: Date.now() - startedAt } });
+  } catch (err) {
+    const errorName = err instanceof Error ? err.name : 'Error';
+    void recordRun('export', 'failed', { groupId, endedAt: new Date(), details: { errorName, ms: Date.now() - startedAt } });
+    throw err; // a 500 also alerts the owner (error handler)
+  }
 }
 
 // ---------- leave the group (v17.6 R81 AC5, design §41.4) ----------

@@ -12,6 +12,8 @@ export interface IAdmin extends Lockable {
   passwordHash: string;
   /** True for the auto-created admin/admin until the password is changed (R13 AC5). */
   mustChangePassword: boolean;
+  /** v17.8 (R83 AC9): when the admin last opened Admin › Activity; null = never (every problem is unseen). */
+  activitySeenAt: Date | null;
 }
 
 export type AdminDoc = HydratedDocument<IAdmin>;
@@ -21,6 +23,7 @@ const adminSchema = new Schema<IAdmin>(
     username: { type: String, required: true, unique: true, trim: true, lowercase: true },
     passwordHash: { type: String, required: true },
     mustChangePassword: { type: Boolean, default: false },
+    activitySeenAt: { type: Date, default: null },
     failedAttempts: { type: Number, default: 0 },
     lockedUntil: { type: Date, default: null },
     lockCount: { type: Number, default: 0 },

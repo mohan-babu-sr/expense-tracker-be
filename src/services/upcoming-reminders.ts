@@ -1,8 +1,8 @@
 import type { Types } from 'mongoose';
 import { PushLog } from '../models/push-log.model';
-import { PushSubscription } from '../models/push-subscription.model';
 import { Upcoming } from '../models/upcoming.model';
-import { User, type UserDoc } from '../models/user.model';
+import type { UserDoc } from '../models/user.model';
+import { forEachGroupWithDevices, mapLimit, SEND_AT_ONCE } from './batch';
 import { addDays, parseIsoDate, toIsoDate, todayIso } from './date-utils';
 import { round2 } from './money';
 import { claim, sendToUser, unclaim, type PushMessage } from './push';
@@ -123,59 +123,56 @@ async function dueItemsOfGroup(groupId: Types.ObjectId, today: Date): Promise<Du
   });
 }
 
+/** One member's reminders for today: only what they haven't been told yet (push log claims, §16.2). */
+async function remindUser(user: UserDoc, items: DueItem[], dryRun: boolean, summary: DailySummary): Promise<void> {
+  const daysBefore = user.notify?.daysBefore ?? 3;
+  const candidates = items
+    .map((item) => ({ item, stage: stageOf(item.daysLeft, daysBefore) }))
+    .filter((c): c is { item: DueItem; stage: Stage } => c.stage !== null)
+    .map((c) => ({ ...c, key: keyOf(user._id, c.item, c.stage) }));
+
+  // Keep only what this user hasn't been told yet. Dry run: look, don't claim.
+  const fresh: typeof candidates = [];
+  for (const c of candidates) {
+    const isNew = dryRun ? !(await PushLog.exists({ key: c.key })) : await claim(c.key);
+    if (isNew) fresh.push(c);
+  }
+  if (!fresh.length) {
+    summary.skipped++;
+    return;
+  }
+
+  const message = reminderMessage(fresh.map((c) => c.item));
+  summary.notified++;
+  if (dryRun) {
+    summary.preview!.push({ userId: user.id as string, title: message.title, body: message.body, url: message.url });
+    return;
+  }
+  try {
+    const result = await sendToUser(user._id, message);
+    summary.sent += result.sent;
+    summary.failed += result.failed;
+    summary.removed += result.removed;
+    // Nobody got it but a device is still there → give the claims back so tomorrow retries (§16.2).
+    if (result.sent === 0 && result.failed > 0) await Promise.all(fresh.map((c) => unclaim(c.key)));
+  } catch (err) {
+    await Promise.all(fresh.map((c) => unclaim(c.key)));
+    console.error(`Daily reminders for user ${user.id} failed:`, (err as Error).message);
+    summary.failed++;
+  }
+}
+
 export async function runDaily({ dryRun = false, date = todayIso() } = {}): Promise<DailySummary> {
   const today = parseIsoDate(date);
   const summary: DailySummary = { date, users: 0, notified: 0, skipped: 0, sent: 0, failed: 0, removed: 0, dryRun };
   if (dryRun) summary.preview = [];
 
-  // Active members with Upcoming on (a missing `notify` = defaults = on) and at least one device.
-  const withDevices = await PushSubscription.distinct('userId');
-  const users = await User.find({ _id: { $in: withDevices }, status: 'active', groupId: { $ne: null }, 'notify.upcoming': { $ne: false } });
-  summary.users = users.length;
-
-  const byGroup = new Map<string, UserDoc[]>();
-  // v17.6 (R81): `groupId: { $ne: null }` above — someone with no group yet has no group data to tell about.
-  for (const u of users) byGroup.set(u.groupId!.toString(), [...(byGroup.get(u.groupId!.toString()) ?? []), u]);
-
-  for (const members of byGroup.values()) {
-    const items = await dueItemsOfGroup(members[0].groupId!, today);
-    for (const user of members) {
-      const daysBefore = user.notify?.daysBefore ?? 3;
-      const candidates = items
-        .map((item) => ({ item, stage: stageOf(item.daysLeft, daysBefore) }))
-        .filter((c): c is { item: DueItem; stage: Stage } => c.stage !== null)
-        .map((c) => ({ ...c, key: keyOf(user._id, c.item, c.stage) }));
-
-      // Keep only what this user hasn't been told yet. Dry run: look, don't claim.
-      const fresh: typeof candidates = [];
-      for (const c of candidates) {
-        const isNew = dryRun ? !(await PushLog.exists({ key: c.key })) : await claim(c.key);
-        if (isNew) fresh.push(c);
-      }
-      if (!fresh.length) {
-        summary.skipped++;
-        continue;
-      }
-
-      const message = reminderMessage(fresh.map((c) => c.item));
-      summary.notified++;
-      if (dryRun) {
-        summary.preview!.push({ userId: user.id as string, title: message.title, body: message.body, url: message.url });
-        continue;
-      }
-      try {
-        const result = await sendToUser(user._id, message);
-        summary.sent += result.sent;
-        summary.failed += result.failed;
-        summary.removed += result.removed;
-        // Nobody got it but a device is still there → give the claims back so tomorrow retries (§16.2).
-        if (result.sent === 0 && result.failed > 0) await Promise.all(fresh.map((c) => unclaim(c.key)));
-      } catch (err) {
-        await Promise.all(fresh.map((c) => unclaim(c.key)));
-        console.error(`Daily reminders for user ${user.id} failed:`, (err as Error).message);
-        summary.failed++;
-      }
-    }
-  }
+  // Active members with Upcoming on (a missing `notify` = defaults = on) and at least one device, one group at a time
+  // (v17.8, R83 AC3: a cursor, not every member in memory; up to 5 members of a group are sent to at once).
+  // v17.6 (R81): members only — someone with no group yet has no group data to tell about.
+  summary.users = await forEachGroupWithDevices({ status: 'active', 'notify.upcoming': { $ne: false } }, async (groupId, members) => {
+    const items = await dueItemsOfGroup(groupId, today);
+    await mapLimit(members, SEND_AT_ONCE, (user) => remindUser(user, items, dryRun, summary));
+  });
   return summary;
 }
