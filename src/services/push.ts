@@ -34,6 +34,12 @@ export interface PushMessage {
   kind: NotificationKind;
 }
 
+/**
+ * Kept in the list even when no device got them (v18.3, R90 AC2): somebody waits for the owner's answer, and an owner without
+ * phone notifications would never hear of it.
+ */
+const ALWAYS_IN_LIST: readonly NotificationKind[] = ['join'];
+
 /** A message without a kind: Settings › Send a test (`sendToEndpoint`) — never kept in the list. */
 export type TestPushMessage = Omit<PushMessage, 'kind'>;
 
@@ -132,9 +138,12 @@ function tally(outcomes: Array<'sent' | 'failed' | 'removed'>): SendResult {
 /**
  * Sends one message to every device of a user. With no devices it does nothing (all zeros).
  * v17.9 (R84 AC1, design §44.1): when at least one device accepted it, the message is also kept as ONE row in the
- * user's Notifications list (not one per device). Nobody accepted → no row, so a `sendOnce` retry writes it once.
+ * user's Notifications list (not one per device). Nobody accepted → no row, so a `sendOnce` retry writes it once —
+ * except ALWAYS_IN_LIST kinds, which are never sent through `sendOnce`.
  */
 export async function sendToUser(userId: Types.ObjectId, message: PushMessage): Promise<SendResult> {
+  const always = ALWAYS_IN_LIST.includes(message.kind);
+  if (always) await keepInList(userId, message);
   const subs = await PushSubscription.find({ userId });
   if (!subs.length) return { sent: 0, failed: 0, removed: 0 };
   let result: SendResult;
@@ -147,7 +156,7 @@ export async function sendToUser(userId: Types.ObjectId, message: PushMessage): 
     const payload = buildPayload(message);
     result = tally(await Promise.all(subs.map((s) => sendToSubscription(s, payload))));
   }
-  if (result.sent > 0) await keepInList(userId, message);
+  if (result.sent > 0 && !always) await keepInList(userId, message);
   return result;
 }
 
@@ -168,8 +177,11 @@ export async function sendToEndpoint(
 }
 
 /** Every device of these users stops getting notifications (sign out of all devices, disable, delete — R28 AC7). */
-export async function removeSubscriptionsOf(userId: Types.ObjectId): Promise<number> {
-  const { deletedCount } = await PushSubscription.deleteMany({ userId });
+export async function removeSubscriptionsOf(userId: Types.ObjectId, exceptEndpoint?: string): Promise<number> {
+  const { deletedCount } = await PushSubscription.deleteMany({
+    userId,
+    ...(exceptEndpoint && { endpoint: { $ne: exceptEndpoint } }),
+  });
   return deletedCount;
 }
 

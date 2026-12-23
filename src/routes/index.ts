@@ -34,11 +34,13 @@ apiRouter.get('/health', (_req, res) => {
 /**
  * Test only (v17.8 design §43.7): GET /api/test/boom throws, so QA can check the error alert. Mounted only with
  * QA_HOOKS=1 (set only by tools/qa), never in production, and only on a database whose name ends in `_dev`.
+ * `?db=1` (v18.4, R91 AC1): the driver's error for a database that doesn't answer.
  * `?tag=` (letters only) goes into the message, so each test run is a new error (the hourly dedupe would hide it).
  */
 if (env.NODE_ENV !== 'production' && process.env.QA_HOOKS === '1' && (env.MONGODB_DB_NAME ?? '').endsWith('_dev')) {
   apiRouter.get('/test/boom', (req) => {
     const tag = typeof req.query['tag'] === 'string' ? req.query['tag'].replace(/[^a-z]/gi, '').slice(0, 20) : '';
+    if (req.query['db'] === '1') throw new mongoose.mongo.MongoNetworkTimeoutError(`No answer ${tag}`);
     throw new Error(`Boom from the test route ${tag}`.trim());
   });
 }
@@ -46,7 +48,7 @@ if (env.NODE_ENV !== 'production' && process.env.QA_HOOKS === '1' && (env.MONGOD
 apiRouter.use('/auth', authRouter);
 apiRouter.use('/me', meRouter);
 apiRouter.use('/webauthn', webauthnRouter); // passkeys (R26) — own guards inside
-apiRouter.use('/backup', backupRouter); // monthly Google Drive backup (R29) — backup key, no session
+apiRouter.use('/backup', backupRouter); // weekly Google Drive backup (R29) — backup key, no session
 apiRouter.use('/push', pushRouter); // notifications (R28) — public key + cron-protected daily run
 apiRouter.use('/admin', adminRouter); // own guards inside (admin only, password change first)
 

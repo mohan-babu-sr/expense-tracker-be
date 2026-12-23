@@ -73,6 +73,30 @@ export function emailChangedNotice(to: string, newEmail: string): MailMessage {
   return { to, subject: `Your ${APP} email was changed`, text: `${lines.join('\n\n')}\n\n${APP}`, html: layout('Your email was changed', lines) };
 }
 
+/** R91 AC2: the answer to a join request. `accountKept`: a former member's account stays, a new one is deleted (R81 AC7). */
+export function joinAnswerMail(to: string, groupName: string, answer: 'approved' | 'declined', accountKept = true): MailMessage {
+  const lines =
+    answer === 'approved'
+      ? [`You can now use ${groupName} in ${APP}. Open the app to see its month and add expenses.`]
+      : [
+          `Your request to join ${groupName} was not accepted.`,
+          accountKept
+            ? 'Your account stays. Open the app to join another group or start your own.'
+            : 'The account you made with the request was deleted. You can create a new one at any time.',
+        ];
+  const heading = answer === 'approved' ? `You're in ${groupName}` : 'Your join request was not accepted';
+  return { to, subject: heading, text: `${lines.join('\n\n')}\n\n${APP}`, html: layout(heading, lines) };
+}
+
+/** R91 AC4: the operator deleted the account on request. */
+export function accountDeletedNotice(to: string, supportEmail: string | undefined): MailMessage {
+  const lines = [
+    `Your ${APP} account was deleted, as asked for. You can't sign in with it any more.`,
+    `If you didn't ask for this, ${supportEmail ? `write to ${supportEmail}` : 'write to the person who runs the app'}.`,
+  ];
+  return { to, subject: `Your ${APP} account was deleted`, text: `${lines.join('\n\n')}\n\n${APP}`, html: layout('Your account was deleted', lines) };
+}
+
 /** The facts in an error alert (R83 AC5, design §43.4) — already masked and cut by services/alerts.ts. */
 export interface AlertFacts {
   title: string;

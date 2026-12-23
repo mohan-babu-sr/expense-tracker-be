@@ -1,5 +1,4 @@
 import { z } from 'zod';
-import { NOTIFY_DAYS_BEFORE } from '../models/user.model';
 import { isoDateSchema } from './common.schema';
 
 /** Request bodies for notifications — design §16.3 (R28). */
@@ -36,15 +35,14 @@ export type SubscribeBody = z.infer<typeof subscribeSchema>;
 export const endpointBodySchema = z.strictObject({ endpoint: endpointSchema });
 export type EndpointBody = z.infer<typeof endpointBodySchema>;
 
-/** PUT /me/notify (R28 AC2, R32) — the dialog sends the whole form. */
-export const notifySchema = z.strictObject({
-  upcoming: z.boolean(),
-  daysBefore: z.union(NOTIFY_DAYS_BEFORE.map((d) => z.literal(d))),
+/**
+ * PUT /me/notify (R28 AC2, R32) — the dialog sends the whole form. Not strict: an installed app from before v18.4 still sends
+ * `upcoming`, `daysBefore` and `join`, which nothing reads (R91 AC9); they are dropped here.
+ */
+export const notifySchema = z.object({
   budget: z.boolean(),
-  // R32 (v10). Optional: an installed app that hasn't updated yet sends only the three fields above.
+  // R32 (v10). Optional: a very old app doesn't send it.
   recap: z.boolean().optional(),
-  // R77 AC7 (v17.2): optional for the same reason; a member may send it, it only matters for owners.
-  join: z.boolean().optional(),
 });
 export type NotifyBody = z.infer<typeof notifySchema>;
 

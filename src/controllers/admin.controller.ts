@@ -1,9 +1,11 @@
 import type { Request, Response } from 'express';
 import { Types, type QueryFilter } from 'mongoose';
+import { env } from '../config/env';
 import { HttpError } from '../middleware/error-handler';
 import { Admin } from '../models/admin.model';
 import { Group } from '../models/group.model';
 import { MonthNote } from '../models/month-note.model';
+import { Notification } from '../models/notification.model';
 import { EmailCode } from '../models/email-code.model';
 import { Passkey } from '../models/passkey.model';
 import { User, type IUser, type UserDoc } from '../models/user.model';
@@ -11,7 +13,9 @@ import { escapeRegex } from '../services/filter-builder';
 import { removeSubscriptionsOf } from '../services/push';
 import { createGroup } from '../services/group.service';
 import { ensureOwner } from '../services/owner';
-import { withdrawRequest } from '../services/account';
+import { approveRequest, deleteGroupData, deleteMyAccount, groupExitPlan, rejectRequest, removeAccount, type GroupExitPlan } from '../services/account';
+import { accountDeletedNotice } from '../services/mail-templates';
+import { sendMail } from '../services/mailer';
 import { verifySecretWithLockout } from '../services/lockout';
 import { hashSecret } from '../services/secret';
 import { setSessionCookie } from '../services/session';
@@ -19,6 +23,7 @@ import type {
   ChangeAdminPasswordBody,
   CreateGroupBody,
   CreateUserBody,
+  DeleteUserQuery,
   ListUsersQuery,
   ResetPinBody,
   UpdateUserBody,
@@ -45,12 +50,6 @@ async function findGroupOr400(groupId: string) {
   const group = await Group.findById(groupId);
   if (!group) throw new HttpError(400, 'Validation failed', { groupId: 'Group not found' });
   return group;
-}
-
-/** Moving someone into a group: its first person becomes its owner (R13 AC8 — design §41.2 keeps this rule). */
-async function roleForNewMember(groupId: Types.ObjectId, exceptUserId?: Types.ObjectId) {
-  const others = await User.exists({ groupId, ...(exceptUserId && { _id: { $ne: exceptUserId } }) });
-  return others ? 'member' : 'owner';
 }
 
 /**
@@ -127,6 +126,7 @@ export async function listGroups(_req: Request, res: Response): Promise<void> {
       ...g.toJSON(),
       memberCount: count(g.id as string, 'active'),
       pendingCount: count(g.id as string, 'pending'),
+      disabledCount: count(g.id as string, 'disabled'), // v18.4: Delete group names what goes with it
     })),
   );
 }
@@ -135,7 +135,19 @@ export async function listGroups(_req: Request, res: Response): Promise<void> {
 export async function adminCreateGroup(req: Request, res: Response): Promise<void> {
   const { name, code } = req.body as CreateGroupBody;
   const group = await createGroup({ name, code, createdBy: null });
-  res.status(201).json({ ...group.toJSON(), memberCount: 0, pendingCount: 0 });
+  res.status(201).json({ ...group.toJSON(), memberCount: 0, pendingCount: 0, disabledCount: 0 });
+}
+
+/**
+ * DELETE /api/admin/groups/:id — a group without active members (v18.4, R91 AC3): its data, its disabled accounts and the
+ * requests waiting for it. With an active member → 409: only the members decide about their data.
+ */
+export async function adminDeleteGroup(req: Request, res: Response): Promise<void> {
+  const group = await Group.findById(req.params.id as string, '_id');
+  if (!group) throw new HttpError(404, 'Group not found');
+  if (await User.exists({ groupId: group._id, status: 'active' })) throw new HttpError(409, 'This group still has members');
+  await deleteGroupData(group._id);
+  res.status(204).end();
 }
 
 // ---------- users ----------
@@ -168,6 +180,7 @@ export async function adminCreateUser(req: Request, res: Response): Promise<void
     role: 'member',
     status: 'active',
     joinedAt: new Date(), // R17 AC6 v13.4
+    mustAgree: true, // R91 AC5: they agree to the Terms themselves at the first sign-in
   });
   await saveUser(user);
   // v17.6 (design §41.2): the one owner rule instead of "owner if empty" — also fills a group whose owner is gone.
@@ -179,7 +192,7 @@ export async function adminCreateUser(req: Request, res: Response): Promise<void
 /**
  * PUT /api/admin/users/:id — name, mobile, group (R13 AC6). A new mobile or group signs the user out.
  * Moving groups: their past expenses stay with the old group (R13 AC8); they join the new one as a member
- * (owner if it's empty) and keep their status. v13.4 (R13 AC8, R17 AC6): their private notes in the old group are
+ * (owner if nobody active is there: the one owner rule, v18.2 R89 AC8) and keep their status. v13.4 (R13 AC8, R17 AC6): their private notes in the old group are
  * deleted (no one else could read them) and their salary duty starts in the month they moved.
  */
 export async function adminUpdateUser(req: Request, res: Response): Promise<void> {
@@ -187,6 +200,7 @@ export async function adminUpdateUser(req: Request, res: Response): Promise<void
   const body = req.body as UpdateUserBody;
   let signOut = false;
   let leftGroup: Types.ObjectId | null = null;
+  let joined = false;
 
   if (body.name !== undefined) user.name = body.name;
 
@@ -199,9 +213,10 @@ export async function adminUpdateUser(req: Request, res: Response): Promise<void
   if (body.groupId !== undefined && body.groupId !== user.groupId?.toString()) {
     const group = await findGroupOr400(body.groupId);
     leftGroup = user.groupId;
+    joined = true;
     user.groupId = group._id;
     user.joinedAt = new Date();
-    user.role = await roleForNewMember(group._id, user._id);
+    user.role = 'member';
     user.monthlyLimit = null; // set by the old group's owner (R15 AC7)
     user.groupExit = null; // v17.6 (R81 AC10): someone with no group is in one again
     signOut = true;
@@ -211,7 +226,12 @@ export async function adminUpdateUser(req: Request, res: Response): Promise<void
   await saveUser(user);
   if (leftGroup) {
     await MonthNote.deleteMany({ groupId: leftGroup, ownerId: user._id });
+    await Notification.deleteMany({ userId: user._id }); // R89 AC8: names and amounts of the old group
     await ensureOwner(leftGroup, 'moved', user.name); // v17.6 (R81 AC6): the old group keeps an owner
+  }
+  if (joined) {
+    const promoted = await ensureOwner(user.groupId, 'none');
+    if (promoted?._id.equals(user._id)) user.role = 'owner';
   }
   res.json((await withGroups([user]))[0]);
 }
@@ -225,6 +245,7 @@ export async function resetUserPin(req: Request, res: Response): Promise<void> {
   user.lockCount = 0; // R13 AC3 v13.2: a reset starts the lock count again
   user.tokenVersion += 1;
   await user.save();
+  await removeSubscriptionsOf(user._id); // R89 AC3: a lost phone stops showing names and amounts
   res.status(204).end();
 }
 
@@ -245,11 +266,7 @@ export async function removeUserEmail(req: Request, res: Response): Promise<void
 export async function approveUser(req: Request, res: Response): Promise<void> {
   const user = await findUserOr404(req);
   if (user.status !== 'pending') throw new HttpError(409, 'Only pending users can be approved');
-  user.status = 'active';
-  user.joinedAt = new Date(); // R17 AC6 v13.4
-  user.groupExit = null; // v17.6 (R81 AC7)
-  await user.save();
-  await ensureOwner(user.groupId, 'none'); // v17.6 (design §41.2): a group with no owner left gets one
+  if (!(await approveRequest(user._id, user.groupId))) throw new HttpError(409, 'Only pending users can be approved');
   res.status(204).end();
 }
 
@@ -259,7 +276,7 @@ export async function rejectUser(req: Request, res: Response): Promise<void> {
   if (user.status !== 'pending') throw new HttpError(409, 'Only pending users can be rejected');
   // v17.6 (R81 AC7): the same as a member's reject — an ex-member goes back to "no group yet", a new account goes
   // with everything only it owns (R80, R28 AC7).
-  await withdrawRequest(user);
+  await rejectRequest(user);
   res.status(204).end();
 }
 
@@ -282,6 +299,7 @@ export async function enableUser(req: Request, res: Response): Promise<void> {
   const user = await findUserOr404(req);
   if (user.status !== 'disabled') throw new HttpError(409, 'Only disabled users can be enabled');
   user.status = 'active';
+  user.salaryFrom = new Date(); // R89 AC10: the months they were disabled don't ask for a salary
   // v17.6 (R81 AC6): back as a member. An owner disabled before v17.6 still has role 'owner' — demote them if the
   // group has another owner meanwhile; ensureOwner then fills a group that has none (e.g. everyone was disabled).
   if (user.role === 'owner' && (await User.exists({ groupId: user.groupId, status: 'active', role: 'owner', _id: { $ne: user._id } }))) {
@@ -289,6 +307,35 @@ export async function enableUser(req: Request, res: Response): Promise<void> {
   }
   await user.save();
   await ensureOwner(user.groupId, 'none');
+  res.status(204).end();
+}
+
+/** What deleting this account does. A disabled account goes alone: a group without members is the admin's own decision (Delete group). */
+async function adminDeletePlan(user: UserDoc): Promise<GroupExitPlan> {
+  const plan = await groupExitPlan(user);
+  return user.status === 'active' ? plan : { ...plan, lastMember: false, nextOwner: null, pendingCount: 0 };
+}
+
+/** GET /api/admin/users/:id/delete-preview (v18.4, R91 AC4). */
+export async function previewDeleteUser(req: Request, res: Response): Promise<void> {
+  res.json(await adminDeletePlan(await findUserOr404(req)));
+}
+
+/**
+ * DELETE /api/admin/users/:id[?withGroup=true] — the person asked for it by email (v18.4, R91 AC4): the same as their own
+ * Delete my account. `withGroup` = the admin was told that the whole group goes; missing when it would → 409.
+ */
+export async function adminDeleteUser(req: Request, res: Response): Promise<void> {
+  const user = await findUserOr404(req);
+  if (user.status === 'pending') throw new HttpError(409, 'Reject the join request instead');
+  const plan = await adminDeletePlan(user);
+  if (plan.lastMember && (req.query as DeleteUserQuery).withGroup !== 'true') {
+    throw new HttpError(409, `${user.name} is now the last member of ${plan.groupName}. Please look again.`);
+  }
+  const email = user.email;
+  if (user.status === 'active') await deleteMyAccount(user);
+  else await removeAccount(user);
+  if (email) void sendMail(accountDeletedNotice(email, env.MAIL_FROM_EMAIL), { required: false });
   res.status(204).end();
 }
 

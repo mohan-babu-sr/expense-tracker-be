@@ -103,6 +103,8 @@ export async function putNote(req: Request, res: Response): Promise<void> {
   }
 
   const note = await view(key, scope);
+  // v18.2 (R89 AC6): the save arrived but its answer got lost, and the app sent the same text again.
+  if (!saved) saved = !!(await MonthNote.exists({ ...key, html, updatedBy: req.user!._id }));
   if (!saved) {
     const who = note.updatedBy?.name ?? 'Someone';
     throw new HttpError(409, `${who} changed this note while you were editing`, undefined, {

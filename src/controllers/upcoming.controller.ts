@@ -1,9 +1,9 @@
 import type { Request, Response } from 'express';
-import type { HydratedDocument, Types } from 'mongoose';
+import { Types, type HydratedDocument } from 'mongoose';
 import { groupIdOf } from '../middleware/auth';
 import { HttpError } from '../middleware/error-handler';
 import { Category } from '../models/category.model';
-import { EXPENSE_POPULATE, Expense, type IExpense } from '../models/expense.model';
+import { EXPENSE_POPULATE, Expense } from '../models/expense.model';
 import { DEFAULT_REMIND_DAYS, REPEAT_MONTHS, Upcoming, type IUpcoming } from '../models/upcoming.model';
 import { budgetAlertsAfterResponse } from '../services/budget-alerts';
 import { excludedCategoryOf } from '../services/counted';
@@ -11,6 +11,8 @@ import { addMonthsClamped, parseIsoDate, toIsoDate } from '../services/date-util
 import { assertNotDuplicate } from '../services/duplicates';
 import { round2 } from '../services/money';
 import { assertSalaryEntered } from '../services/plan';
+import { entryToTick, regularMatcher } from '../services/regular-match';
+import { finishDone, finishLeftovers, untick } from '../services/upcoming-done';
 import type { UpcomingBody, UpcomingDoneBody, UpcomingQuery } from '../validators/upcoming.schema';
 import { toExpenseFields } from './expense.controller';
 
@@ -25,12 +27,15 @@ async function toFields(req: Request, body: UpcomingBody, existing?: IUpcoming) 
   if (!(await Category.exists({ _id: body.categoryId, groupId }))) {
     throw new HttpError(400, 'Validation failed', { categoryId: 'Category not found' });
   }
+  const dueDate = parseIsoDate(body.dueDate);
+  const sameDate = existing?.dueDate.getTime() === dueDate.getTime();
   return {
     groupId,
     title: body.title,
     categoryId: body.categoryId,
     amount: round2(body.amount),
-    dueDate: parseIsoDate(body.dueDate),
+    dueDate,
+    dueDay: (sameDate && existing?.dueDay) || dueDate.getUTCDate(), // R89 AC2: a new date sets a new wanted day
     repeat: body.repeat,
     note: body.note, // undefined clears it on PUT
     remindDays: body.remindDays ?? existing?.remindDays ?? DEFAULT_REMIND_DAYS, // R87 AC6
@@ -44,15 +49,44 @@ async function findActiveOr404(req: Request) {
   return item;
 }
 
-/** GET /api/upcoming?status=open|done — open: due date ascending; done: latest 50 first (R14 AC2, AC5). */
+/** Active and still open: a done one is history — its next one is the payment to change (R89 AC4). */
+async function findOpenOr409(req: Request) {
+  const item = await findActiveOr404(req);
+  if (item.doneAt) throw alreadyDone();
+  return item;
+}
+
+const alreadyDone = () => new HttpError(409, 'This payment is already marked done', undefined, { code: 'ALREADY_DONE' });
+
+/** GET /api/upcoming?status=open|done — open: due date ascending; done: latest 50 first (R14 AC2, AC5).
+ * Open ones say when the same bill is in Plan › Regular (R89 AC11): `regular: { name, canTick } | null`.
+ * Done ones the caller may still undo carry `undoUntil` (v18.3, R90 AC1). */
 export async function listUpcoming(req: Request, res: Response): Promise<void> {
   const { status } = req.query as unknown as UpcomingQuery;
   const groupId = groupIdOf(req);
+  await finishLeftovers(groupId); // R89 AC5
   const query =
     status === 'done'
       ? Upcoming.find({ groupId, deletedAt: null, doneAt: { $ne: null } }).sort({ doneAt: -1 }).limit(50)
       : Upcoming.find({ groupId, deletedAt: null, doneAt: null }).sort({ dueDate: 1, _id: 1 });
-  res.json(await query.populate('category'));
+  const items = await query.populate('category');
+  if (status === 'done') {
+    const me = req.user!._id;
+    res.json(
+      items.map((item) => {
+        const until = item.doneAt!.getTime() + UNDO_MS;
+        return { ...item.toJSON(), ...(item.doneBy?.equals(me) && until > Date.now() && { undoUntil: new Date(until) }) };
+      }),
+    );
+    return;
+  }
+  const matchOf = await regularMatcher(groupId);
+  res.json(
+    items.map((item) => {
+      const match = matchOf(item);
+      return { ...item.toJSON(), regular: match && { name: match.name, canTick: match.canTick } };
+    }),
+  );
 }
 
 /** POST /api/upcoming → 201 (R14 AC1). */
@@ -64,7 +98,7 @@ export async function createUpcoming(req: Request, res: Response): Promise<void>
 
 /** PUT /api/upcoming/:id — full replace, same body as POST (R14 AC4). */
 export async function updateUpcoming(req: Request, res: Response): Promise<void> {
-  const item = await findActiveOr404(req);
+  const item = await findOpenOr409(req);
   item.set(await toFields(req, req.body as UpcomingBody, item));
   await item.save();
   await item.populate('category');
@@ -73,7 +107,7 @@ export async function updateUpcoming(req: Request, res: Response): Promise<void>
 
 /** DELETE /api/upcoming/:id → 204. Soft delete so Undo can restore it (R14 AC4). */
 export async function deleteUpcoming(req: Request, res: Response): Promise<void> {
-  const item = await findActiveOr404(req);
+  const item = await findOpenOr409(req);
   item.deletedAt = new Date();
   await item.save();
   res.status(204).end();
@@ -119,14 +153,15 @@ async function expenseFor(req: Request, item: IUpcoming, body: UpcomingDoneBody,
 /**
  * POST /api/upcoming/:id/done → { done, next | null, expense | null } (R14 AC5, R87 AC2–AC4, design §47.2).
  * Marks the item done with what happened to the money; `added` / `not_counted` also save the expense. A repeating item
- * gets its next one (month-end clamped: 31 Jan + 1 month → 28/29 Feb), whatever the outcome.
+ * gets its next one (month-end clamped: 31 Jan + 1 month → 28/29 Feb), whatever the outcome. `regular` ticks the same bill in
+ * Plan › Regular instead of adding an expense (R89 AC11).
  * Everything is checked first, then the item is claimed in one step — already done → 409, so a double tap can't
- * create two expenses or two "next" items.
+ * create two expenses or two "next" items. The claim also stores what is still to be made (services/upcoming-done.ts).
  */
 export async function markUpcomingDone(req: Request, res: Response): Promise<void> {
   const body = req.body as UpcomingDoneBody;
   const found = await findActiveOr404(req);
-  if (found.doneAt) throw new HttpError(409, 'This item is already done');
+  if (found.doneAt) throw alreadyDone();
 
   let outcome = body.outcome;
   let fields: Awaited<ReturnType<typeof expenseFor>> | null = null;
@@ -139,46 +174,74 @@ export async function markUpcomingDone(req: Request, res: Response): Promise<voi
     if (excluded?.equals(found.categoryId)) outcome = 'not_counted'; // the Done list says what really happened
   }
 
+  let tickedEntryId: Types.ObjectId | null = null;
+  if (outcome === 'regular') {
+    const match = (await regularMatcher(found.groupId))(found);
+    if (!match) throw new HttpError(400, 'This payment is not in Plan › Regular any more. Choose another option.');
+    tickedEntryId = await entryToTick(found.groupId, match);
+  }
+
+  const making: IUpcoming['making'] = { tick: !!tickedEntryId };
+  if (fields) making.expense = { _id: new Types.ObjectId(), ...fields };
+  if (found.repeat !== 'none') {
+    const dueDay = found.dueDay ?? found.dueDate.getUTCDate();
+    making.next = {
+      _id: new Types.ObjectId(),
+      groupId: found.groupId,
+      title: found.title,
+      categoryId: found.categoryId,
+      amount: found.amount,
+      dueDate: addMonthsClamped(found.dueDate, REPEAT_MONTHS[found.repeat], dueDay),
+      dueDay,
+      repeat: found.repeat,
+      note: found.note,
+      remindDays: found.remindDays,
+    };
+  }
+
   const item = await Upcoming.findOneAndUpdate(
     { _id: found._id, groupId: found.groupId, deletedAt: null, doneAt: null },
-    { $set: { doneAt: new Date(), doneBy: req.user!._id, ...(outcome && { outcome }), ...(fields && { paidAmount: fields.amount }) } },
+    {
+      $set: {
+        doneAt: new Date(),
+        doneBy: req.user!._id,
+        making,
+        ...(outcome && { outcome }),
+        ...(fields && { paidAmount: fields.amount }),
+        ...(making.expense && { expenseId: making.expense._id }),
+        ...(making.next && { nextId: making.next._id }),
+        ...(tickedEntryId && { tickedEntryId }),
+      },
+    },
     { returnDocument: 'after' },
   );
-  if (!item) throw new HttpError(409, 'This item is already done');
+  if (!item) throw alreadyDone();
 
-  let expense: HydratedDocument<IExpense> | null = null;
-  let next: HydratedDocument<IUpcoming> | null = null;
-  try {
-    if (fields) expense = await Expense.create(fields);
-    if (item.repeat !== 'none') {
-      next = await Upcoming.create({
-        groupId: item.groupId,
-        title: item.title,
-        categoryId: item.categoryId,
-        amount: item.amount,
-        dueDate: addMonthsClamped(item.dueDate, REPEAT_MONTHS[item.repeat]),
-        repeat: item.repeat,
-        note: item.note,
-        remindDays: item.remindDays,
-      });
-    }
-    if (expense) item.expenseId = expense._id;
-    if (next) item.nextId = next._id;
-    await item.save();
-  } catch (err) {
-    // All or nothing: take back what was made and open the item again.
-    if (expense) await Expense.deleteOne({ _id: expense._id });
-    if (next) await Upcoming.deleteOne({ _id: next._id });
-    await Upcoming.updateOne({ _id: item._id }, REOPEN);
+  const { expense, next } = await finishDone(item).catch(async (err: unknown) => {
+    await takeBack(item);
     throw err;
-  }
+  });
 
   await Promise.all([item.populate('category'), next?.populate('category'), expense?.populate(EXPENSE_POPULATE)]);
   if (fields) budgetAlertsAfterResponse(res, fields.groupId, toIsoDate(fields.date).slice(0, 7)); // R28 AC4
   res.json({ done: item, next, expense });
 }
 
-const REOPEN = { $set: { doneAt: null }, $unset: { outcome: 1, paidAmount: 1, doneBy: 1, expenseId: 1, nextId: 1 } } as const;
+/**
+ * All or nothing: removes what was made and opens the item again — in that order, so if this is cut off too, `making` is
+ * still there and finishLeftovers completes the payment instead of leaving it half done.
+ */
+async function takeBack(item: HydratedDocument<IUpcoming>): Promise<void> {
+  if (item.expenseId) await Expense.deleteOne({ _id: item.expenseId, groupId: item.groupId });
+  if (item.nextId) await Upcoming.deleteOne({ _id: item.nextId, groupId: item.groupId });
+  await untick(item);
+  await Upcoming.updateOne({ _id: item._id }, REOPEN);
+}
+
+const REOPEN = {
+  $set: { doneAt: null },
+  $unset: { outcome: 1, paidAmount: 1, doneBy: 1, expenseId: 1, nextId: 1, tickedEntryId: 1, making: 1 },
+} as const;
 
 /** Undo of Mark done works this long (the same as Add several's, §25.8). */
 const UNDO_MS = 10 * 60 * 1000;
@@ -198,6 +261,7 @@ export async function undoUpcomingDone(req: Request, res: Response): Promise<voi
   };
   const item = await Upcoming.findOne(mine);
   if (!item) throw new HttpError(404, 'Nothing to undo');
+  if (item.making) await finishDone(item); // cut off half-way: complete first, then take all of it back
   const deleted = { $set: { deletedAt: new Date() } };
 
   if (item.nextId) {
@@ -208,6 +272,7 @@ export async function undoUpcomingDone(req: Request, res: Response): Promise<voi
     }
   }
   if (item.expenseId) await Expense.updateOne({ _id: item.expenseId, groupId: item.groupId, deletedAt: null }, deleted);
+  await untick(item);
   const open = await Upcoming.findOneAndUpdate(mine, REOPEN, { returnDocument: 'after' }).populate('category');
   if (!open) throw new HttpError(404, 'Nothing to undo');
   res.json(open);

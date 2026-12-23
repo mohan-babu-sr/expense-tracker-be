@@ -171,10 +171,11 @@ export async function changeJoinRequest(req: Request, res: Response): Promise<vo
   if (group._id.equals(user.groupId)) {
     throw new HttpError(409, 'You already asked to join this group', { code: 'You already asked to join this group' });
   }
-  user.groupId = group._id;
-  await user.save();
-  notifyJoinRequest(group, user); // fire and forget, like at sign-up
-  res.json(await userMe(user, group));
+  // Only while still waiting (R89 AC9): approved a moment ago → they'd be active in the new group without its approval.
+  const moved = await User.findOneAndUpdate({ _id: user._id, status: 'pending' }, { $set: { groupId: group._id } }, { returnDocument: 'after' });
+  if (!moved) throw notPending();
+  notifyJoinRequest(group, moved); // fire and forget, like at sign-up
+  res.json(await userMe(moved, group));
 }
 
 // ---------- no group yet (v17.6 R81 AC7, design §41.5) ----------

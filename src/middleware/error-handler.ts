@@ -17,6 +17,12 @@ export class HttpError extends Error {
   }
 }
 
+/** The database didn't answer (v18.4, R91 AC1): the driver's network / timeout errors, or Mongoose waiting for a connection. */
+function isDatabaseDown(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  return /^Mongo(Network|ServerSelection|WaitQueueTimeout|PoolCleared|NotConnected|Topology)/.test(err.name) || /buffering timed out/.test(err.message);
+}
+
 /**
  * Central error handler — design §2 "Validation & errors".
  * Response shape: `{ message, errors?: { field: msg } }`.
@@ -56,5 +62,9 @@ export function errorHandler(err: unknown, req: Request, res: Response, _next: N
 
   // v17.8 (R83 AC5): the owner hears about it — logged, an Activity row, and an email once an hour per error.
   void alert('Server error', err, maskWhere(req.method, req.originalUrl));
+  if (isDatabaseDown(err)) {
+    res.status(503).json({ message: "Can't reach the data right now. Please try again in a moment." });
+    return;
+  }
   res.status(500).json({ message: 'Something went wrong. Please try again.' });
 }

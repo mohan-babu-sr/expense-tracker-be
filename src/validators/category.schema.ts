@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { objectIdSchema } from './common.schema';
 
 /** Body for POST/PUT /categories — same rules as the Angular form (R5 AC2, NFR3). */
 export const categoryBodySchema = z.object({
@@ -20,3 +21,7 @@ export const categoryBodySchema = z.object({
 });
 
 export type CategoryBody = z.infer<typeof categoryBodySchema>;
+
+/** DELETE /categories/:id?moveTo= (v18.2, R89 AC12). */
+export const deleteCategoryQuerySchema = z.object({ moveTo: objectIdSchema.optional() });
+export type DeleteCategoryQuery = z.infer<typeof deleteCategoryQuerySchema>;

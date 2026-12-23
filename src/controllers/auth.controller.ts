@@ -20,6 +20,7 @@ import { clearSessionCookie, readSession, setSessionCookie } from '../services/s
 import type {
   AdminLoginBody,
   ChangePinBody,
+  ConsentBody,
   EmailStartBody,
   EmailVerifyBody,
   ForgotPinBody,
@@ -282,13 +283,30 @@ export async function updateMe(req: Request, res: Response): Promise<void> {
 }
 
 /**
+ * PUT /api/me/consent { version } — agreed to the Terms and the Privacy policy: the first sign-in of someone the admin added, or
+ * changed texts (v18.4, R91 AC5–AC6). An older app with a lower version never lowers what is stored.
+ */
+export async function saveConsent(req: Request, res: Response): Promise<void> {
+  const user = req.user!;
+  const { version } = req.body as ConsentBody;
+  if (user.mustAgree || version > (user.consentVersion ?? 0)) {
+    user.consentVersion = Math.max(version, user.consentVersion ?? 0);
+    user.consentAt = new Date();
+    user.mustAgree = false;
+    await user.save();
+  }
+  res.json(await userMe(user, await Group.findById(user.groupId)));
+}
+
+/**
  * PUT /api/me/pin — R13 AC4. Wrong current PIN → 400 field error (not 401: the session itself is fine,
  * and 401 would sign the user out in the client). It still counts toward the lockout.
- * Success signs out every OTHER device (tokenVersion bump) and gives this device a fresh cookie.
+ * Success signs out every OTHER device (tokenVersion bump), stops their notifications (v18.2, R89 AC3) and gives this
+ * device a fresh cookie.
  */
 export async function changePin(req: Request, res: Response): Promise<void> {
   const user = req.user!;
-  const { currentPin, newPin } = req.body as ChangePinBody;
+  const { currentPin, newPin, endpoint } = req.body as ChangePinBody;
 
   await verifySecretWithLockout(User, user, currentPin, user.pinHash, () => {
     return new HttpError(400, 'Current PIN is incorrect', { currentPin: 'Current PIN is incorrect' });
@@ -300,6 +318,7 @@ export async function changePin(req: Request, res: Response): Promise<void> {
   user.lockedUntil = null;
   user.lockCount = 0;
   await user.save();
+  await removeSubscriptionsOf(user._id, endpoint);
 
   startUserSession(res, user);
   res.status(204).end();
@@ -361,6 +380,7 @@ export async function resetPinByCode(req: Request, res: Response): Promise<void>
   user.lockCount = 0;
   user.tokenVersion += 1; // signs out every device…
   await user.save();
+  await removeSubscriptionsOf(user._id); // R89 AC3; this device sends its own again once it is signed in
   startUserSession(res, user); // …except this one, which gets a fresh cookie
 
   await sendMail(pinResetNotice(user.email), { required: false }); // R61 AC6 — never blocks the reset

@@ -92,9 +92,10 @@ export interface SalarySection {
  * The month a member joined their current group, India time (R17 AC6 v13.4, design §23.2) — salaries are expected
  * from then on. Accounts from before v13.4 have no `joinedAt` → the month the account was created.
  */
-export function joinMonthOf(user: { joinedAt?: Date | null; createdAt?: Date }): string {
-  const when = user.joinedAt ?? user.createdAt;
-  return when ? todayIso(when).slice(0, 7) : '0000-00';
+export function joinMonthOf(user: { joinedAt?: Date | null; createdAt?: Date; salaryFrom?: Date | null }): string {
+  const monthOf = (when?: Date | null) => (when ? todayIso(when).slice(0, 7) : '0000-00');
+  const [joined, from] = [monthOf(user.joinedAt ?? user.createdAt), monthOf(user.salaryFrom)]; // R89 AC10: enabled again
+  return from > joined ? from : joined;
 }
 
 /**
@@ -104,8 +105,8 @@ export function joinMonthOf(user: { joinedAt?: Date | null; createdAt?: Date }):
 export async function isSalaryExpected(groupId: Types.ObjectId, userId: string, month: string): Promise<boolean> {
   const user = await User.findOne(
     { _id: userId, groupId, status: 'active' },
-    { joinedAt: 1, createdAt: 1 },
-  ).lean<{ joinedAt?: Date | null; createdAt?: Date }>();
+    { joinedAt: 1, createdAt: 1, salaryFrom: 1 },
+  ).lean<{ joinedAt?: Date | null; createdAt?: Date; salaryFrom?: Date | null }>();
   return !!user && joinMonthOf(user) <= month;
 }
 
@@ -117,7 +118,7 @@ export async function salarySection(
 ): Promise<SalarySection> {
   const [start, members, salaries] = await Promise.all([
     planStartMonth === undefined ? planStartOf(groupId) : planStartMonth,
-    User.find({ groupId, status: 'active' }, { name: 1, joinedAt: 1, createdAt: 1 }).sort({ name: 1 }).lean(),
+    User.find({ groupId, status: 'active' }, { name: 1, joinedAt: 1, createdAt: 1, salaryFrom: 1 }).sort({ name: 1 }).lean(),
     Salary.find({ groupId, month }).lean(),
   ]);
 
@@ -213,6 +214,7 @@ type EntrySource = Pick<IRegularItem, 'name' | 'amount' | 'startMonth' | 'endMon
  * previews) from the templates, in ONE bulkWrite (design §12.3; v13.3: one round-trip instead of two per month,
  * ARCH-PLAN-001). Upserts with $setOnInsert: existing entries are never changed, and the unique
  * { groupId, itemId, month } index makes parallel calls safe. Never before an item's `entriesFrom` (R18 AC5 v13.3).
+ * v18.3 (R90 AC4): what exists is read first, so a read with nothing missing writes nothing.
  * `items` = only these templates (used to keep an item's past before it is edited); default = all live ones.
  */
 export async function ensureEntriesRange(
@@ -228,10 +230,12 @@ export async function ensureEntriesRange(
   const hi = to > now ? now : to;
   if (lo > hi) return;
   const sources = items ?? (await RegularItem.find({ groupId, deletedAt: null }).lean());
+  const saved = await RegularEntry.find({ groupId, month: { $gte: lo, $lte: hi } }, { _id: 0, itemId: 1, month: 1 }).lean();
+  const have = new Set(saved.map((e) => `${e.itemId.toString()} ${e.month}`));
   const ops = [];
   for (let m = lo; m <= hi; m = addMonths(m, 1)) {
     for (const i of sources) {
-      if (!isDue(i, m) || (i.entriesFrom && m < i.entriesFrom)) continue;
+      if (!isDue(i, m) || (i.entriesFrom && m < i.entriesFrom) || have.has(`${i._id.toString()} ${m}`)) continue;
       ops.push({
         updateOne: {
           filter: { groupId, itemId: i._id, month: m },

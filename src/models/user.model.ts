@@ -19,19 +19,11 @@ export interface Lockable {
   tokenVersion: number;
 }
 
-/** "Remind me N days before" choices for Upcoming notifications (R28 AC2). */
-export const NOTIFY_DAYS_BEFORE = [1, 3, 7] as const;
-export type NotifyDaysBefore = (typeof NOTIFY_DAYS_BEFORE)[number];
-
 /** What this person wants notifications about — account-wide, for all their devices (R28 AC2, design §16.2). */
 export interface NotifyPrefs {
-  upcoming: boolean;
-  daysBefore: NotifyDaysBefore;
   budget: boolean;
   /** Month recap on the 1st (R32 AC3, v10). Mongoose default → on for existing users. */
   recap: boolean;
-  /** v17.2 (R77 AC7): owners — someone asks to join the group. Only owners are ever sent it. */
-  join: boolean;
 }
 
 /** Safe to spend and upcoming payments (R43 AC2, design §21.6): ignore them / show a separate line / subtract them. */
@@ -77,6 +69,8 @@ export interface IUser extends Lockable {
    * from this month on. null = account from before v13.4 → `createdAt` is used.
    */
   joinedAt: Date | null;
+  /** Enabled again by the admin (v18.2, R89 AC10): no salaries expected before this month. Not used for who joined earliest. */
+  salaryFrom?: Date | null;
   /**
    * Verified email for "Forgot PIN" (R61, design §27.2). Only ever set after the right email code, so there is no
    * separate "verified" flag. Lower case. null = none (every account from before v15.0, until they add one).
@@ -90,6 +84,8 @@ export interface IUser extends Lockable {
    */
   consentAt: Date | null;
   consentVersion: number | null;
+  /** Added by the admin (v18.4, R91 AC5): asked to agree at the first sign-in; PUT /me/consent clears it. */
+  mustAgree: boolean;
 }
 
 export type UserDoc = HydratedDocument<IUser>;
@@ -119,20 +115,19 @@ const userSchema = new Schema<IUser>(
     lockCount: { type: Number, default: 0 },
     tokenVersion: { type: Number, default: 0 },
     notify: {
-      upcoming: { type: Boolean, default: true },
-      daysBefore: { type: Number, enum: NOTIFY_DAYS_BEFORE, default: 3 },
       budget: { type: Boolean, default: true },
       recap: { type: Boolean, default: true }, // R32 (v10): month recap
-      join: { type: Boolean, default: true }, // R77 AC7 (v17.2): join requests, owners only
     },
     prefs: {
       safeToSpend: { type: String, enum: SAFE_TO_SPEND_MODES, default: 'ignore' },
     },
     joinedAt: { type: Date, default: null },
+    salaryFrom: { type: Date },
     email: { type: String, default: null, trim: true, lowercase: true, maxlength: 254 },
     emailVerifiedAt: { type: Date, default: null },
     consentAt: { type: Date, default: null },
     consentVersion: { type: Number, default: null },
+    mustAgree: { type: Boolean, default: false },
   },
   {
     timestamps: true,

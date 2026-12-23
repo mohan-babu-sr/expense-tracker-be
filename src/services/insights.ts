@@ -139,7 +139,7 @@ export function pickInsights(f: InsightFacts): Insight[] {
     out.push({
       kind: 'regular', key: `regular-${m}`, severity: 'warning',
       text: `${plural(f.regularUnpaid, 'regular payment', 'regular payments')} not marked paid yet`,
-      link: { path: '/plan' },
+      link: { path: '/plan', query: { tab: 'regular' } }, // the list to tick (R69 AC3; v18.2 R89 AC10)
     });
   }
 

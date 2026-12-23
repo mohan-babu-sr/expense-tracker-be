@@ -18,6 +18,7 @@ import { User, type GroupExit, type UserDoc } from '../models/user.model';
 import { WebauthnChallenge } from '../models/webauthn-challenge.model';
 import { Withdrawal } from '../models/withdrawal.model';
 import { EARLIEST_JOINED, ensureOwner } from './owner';
+import { groupNameOf, tellJoinAnswer } from './join-answer';
 import { removeSubscriptionsOf } from './push';
 
 /*
@@ -90,15 +91,27 @@ const GROUP_DATA = [
 
 /**
  * The last member leaves: everything of the group goes (R80 AC1). People waiting to join are turned away like a
- * reject, and disabled accounts of the group go too (owner 2026-12-18). The last member themself (active) is removed
+ * reject (v18.2, R89 AC1: whoever was in a group before keeps their account), and disabled accounts of the group go too
+ * (owner 2026-12-18). The last member themself (active) is removed
  * by the caller.
  */
 export async function deleteGroupData(groupId: Types.ObjectId): Promise<void> {
   const leftBehind = await User.find({ groupId, status: { $in: ['pending', 'disabled'] } });
-  for (const u of leftBehind) await removeAccount(u);
+  for (const u of leftBehind) {
+    if (u.status === 'pending') await rejectRequest(u);
+    else await removeAccount(u);
+  }
   // The raw collection: one call shape for every model (no hooks on these deletes).
   for (const model of GROUP_DATA) await model.collection.deleteMany({ groupId });
   await Group.deleteOne({ _id: groupId });
+}
+
+/**
+ * After someone is gone: nobody active left → the group goes too (v18.4, R91 AC8). Two last members leaving at the same moment
+ * each still saw the other one; whoever finishes last closes the group. Safe to run twice.
+ */
+async function closeIfEmpty(groupId: Types.ObjectId): Promise<void> {
+  if (!(await User.exists({ groupId, status: 'active' }))) await deleteGroupData(groupId);
 }
 
 /**
@@ -132,7 +145,10 @@ export async function deleteMyAccount(user: UserDoc): Promise<void> {
   await removeAccount(user);
   // v17.6 (R81 AC6): the same pick as the preview's nextOwner, plus "You're now the owner" on their devices.
   // After the account is gone, so a stop half-way is finished by the next ensureOwner call (approve, admin…).
-  if (!plan.lastMember) await ensureOwner(user.groupId, 'deleted', user.name);
+  if (!plan.lastMember && user.groupId) {
+    await ensureOwner(user.groupId, 'deleted', user.name);
+    await closeIfEmpty(user.groupId);
+  }
 }
 
 /**
@@ -160,7 +176,10 @@ export async function leaveGroup(user: UserDoc, reason: GroupExit['reason']): Pr
   user.groupExit = { groupName: plan.groupName || 'your group', reason, at: new Date() };
   await user.save();
   // Only an owner who leaves changes anything (a removed person is never the only owner).
-  if (!plan.lastMember) await ensureOwner(groupId, 'left', user.name);
+  if (!plan.lastMember) {
+    await ensureOwner(groupId, 'left', user.name);
+    await closeIfEmpty(groupId);
+  }
 }
 
 /**
@@ -178,5 +197,28 @@ export async function withdrawRequest(user: UserDoc): Promise<boolean> {
   user.role = 'member';
   user.joinedAt = null;
   await user.save();
+  return true;
+}
+
+/** A member, the admin or a closing group turns the request down: `withdrawRequest`, and the person hears of it (R91 AC2). */
+export async function rejectRequest(user: UserDoc): Promise<void> {
+  const [email, groupName] = [user.email, await groupNameOf(user)];
+  const kept = await withdrawRequest(user);
+  tellJoinAnswer(email, groupName, 'declined', kept);
+}
+
+/**
+ * Approves a join request (R13 AC2), only if the person is still waiting for THIS group: they may have changed the request a
+ * moment ago (v18.2, R89 AC9). Returns false when there is nothing to approve any more.
+ */
+export async function approveRequest(userId: Types.ObjectId, groupId: Types.ObjectId | null): Promise<boolean> {
+  if (!groupId) return false;
+  const user = await User.findOneAndUpdate(
+    { _id: userId, groupId, status: 'pending' },
+    { $set: { status: 'active', joinedAt: new Date(), groupExit: null } }, // R17 AC6: salaries expected from this month
+  );
+  if (!user) return false;
+  await ensureOwner(groupId, 'none'); // v17.6 (design §41.2): a group with no owner left gets one
+  tellJoinAnswer(user.email, await groupNameOf({ groupId }), 'approved');
   return true;
 }

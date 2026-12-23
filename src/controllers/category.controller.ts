@@ -7,7 +7,7 @@ import { Category } from '../models/category.model';
 import { Expense } from '../models/expense.model';
 import { Group } from '../models/group.model';
 import { Upcoming } from '../models/upcoming.model';
-import type { CategoryBody } from '../validators/category.schema';
+import type { CategoryBody, DeleteCategoryQuery } from '../validators/category.schema';
 
 /* Every query is scoped to the caller's group (design §8.2) — each group has its own categories. */
 
@@ -132,15 +132,36 @@ export async function updateCategory(req: Request, res: Response): Promise<void>
   res.json(withNotCounted(category, await notCountedIdOf(category.groupId)));
 }
 
-/** DELETE /api/categories/:id — 204; 409 if system category or used by expenses (R5 AC3). */
+/** The category the expenses go to: another one of the same group (R89 AC12). */
+async function moveTargetOf(req: Request, category: CategoryDoc) {
+  const { moveTo } = req.query as DeleteCategoryQuery;
+  if (!moveTo) return null;
+  if (req.user!.role !== 'owner') {
+    throw new HttpError(403, 'Only the group owner can move expenses to another category', undefined, { code: 'NOT_OWNER' });
+  }
+  const target = moveTo === category.id ? null : await Category.findOne({ _id: moveTo, groupId: category.groupId });
+  if (!target) throw new HttpError(400, 'Validation failed', { moveTo: 'Choose another category' });
+  return target;
+}
+
+/**
+ * DELETE /api/categories/:id — 204; 409 if system category or used by expenses (R5 AC3). v18.2 (R89 AC12): the owner may give
+ * `?moveTo=<category id>` — all its expenses, everyone's, move there first (the one exception to R23), upcoming payments too.
+ */
 export async function deleteCategory(req: Request, res: Response): Promise<void> {
   const category = await findOr404(req);
-  const expenseCount = (await getExpenseCounts(category.groupId, category._id)).get(category.id) ?? 0;
+  let expenseCount = (await getExpenseCounts(category.groupId, category._id)).get(category.id) ?? 0;
 
   if (category.isSystem) {
     throw new HttpError(409, `"${category.name}" is a system category and cannot be deleted`, undefined, {
       expenseCount,
     });
+  }
+  const target = await moveTargetOf(req, category);
+  if (target) {
+    // Deleted ones too: Undo then puts them back into the chosen category.
+    await Expense.updateMany({ groupId: category.groupId, categoryId: category._id }, { $set: { categoryId: target._id } });
+    expenseCount = (await getExpenseCounts(category.groupId, category._id)).get(category.id) ?? 0; // added meanwhile
   }
   if (expenseCount > 0) {
     const plural = expenseCount === 1 ? 'expense' : 'expenses';
@@ -156,8 +177,8 @@ export async function deleteCategory(req: Request, res: Response): Promise<void>
   // R42 (design §21.3): deleting the not-counted category (possible only when it has no expenses) clears the mark.
   await Group.updateOne({ _id: category.groupId, notCountedCategoryId: category._id }, { notCountedCategoryId: null });
   await Budget.deleteOne({ groupId: category.groupId, categoryId: category._id }); // its budget is meaningless now
-  // Upcoming items don't block the delete (they are plans, not records) — they move to "Other" (R14).
-  const other = await Category.findOne({ groupId: category.groupId, isSystem: true });
+  // Upcoming items don't block the delete (they are plans, not records) — they move to "Other" (R14) or the chosen one.
+  const other = target ?? (await Category.findOne({ groupId: category.groupId, isSystem: true }));
   if (other) await Upcoming.updateMany({ groupId: category.groupId, categoryId: category._id }, { categoryId: other._id });
   res.status(204).end();
 }

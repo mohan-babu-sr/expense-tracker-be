@@ -16,6 +16,7 @@ import {
   registerStart,
   registerVerify,
   resetPinByCode,
+  saveConsent,
   updateMe,
   updatePrefs,
   verifyPin,
@@ -48,6 +49,7 @@ import { validate } from '../middleware/validate';
 import {
   adminLoginSchema,
   changePinSchema,
+  consentSchema,
   emailStartSchema,
   emailVerifySchema,
   forgotPinSchema,
@@ -200,6 +202,7 @@ meRouter.param('id', objectIdParam); // v13.4: malformed id → 404
 
 meRouter.use(requireAuth, requireUser);
 meRouter.put('/', validate(updateMeSchema), asyncHandler(updateMe));
+meRouter.put('/consent', validate(consentSchema), asyncHandler(saveConsent)); // R91 AC5–AC6
 meRouter.put('/pin', validate(changePinSchema), asyncHandler(changePin));
 meRouter.post('/verify-pin', validate(verifyPinSchema), asyncHandler(verifyPin));
 // Email for PIN reset (R61 AC7, design §27.4).
@@ -215,9 +218,9 @@ meRouter.post('/push-subscriptions', validate(subscribeSchema), asyncHandler(sub
 meRouter.delete('/push-subscriptions', validate(endpointBodySchema), asyncHandler(unsubscribe));
 meRouter.post('/push-subscriptions/test', pushLimiter, validate(endpointBodySchema), asyncHandler(testPush));
 meRouter.put('/notify', validate(notifySchema), asyncHandler(updateNotify));
-// Personal preferences — Safe to spend and upcoming payments (R43 AC2, v12).
 // Get started checklist (R52 AC2, v14.1): group data, so an active member only.
 meRouter.get('/setup', requireMember, asyncHandler(getMySetup));
+// Personal preferences — Safe to spend and upcoming payments (R43 AC2, v12).
 meRouter.put('/prefs', validate(prefsSchema), asyncHandler(updatePrefs));
 // v17.5 (R80 AC1, design §40.1): Delete my account — what it will do, then do it (PIN or Face ID). Members only.
 // v17.6 (R81 AC7): someone with no group can delete their account too.

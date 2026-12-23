@@ -46,6 +46,10 @@ export const updateUserSchema = z
   });
 export type UpdateUserBody = z.infer<typeof updateUserSchema>;
 
+/** DELETE /admin/users/:id?withGroup=true (R91 AC4). */
+export const deleteUserQuerySchema = z.object({ withGroup: z.enum(['true', 'false']).optional() });
+export type DeleteUserQuery = z.infer<typeof deleteUserQuerySchema>;
+
 /** POST /admin/users/:id/reset-pin. */
 export const resetPinSchema = z.strictObject({ pin: newPin });
 export type ResetPinBody = z.infer<typeof resetPinSchema>;

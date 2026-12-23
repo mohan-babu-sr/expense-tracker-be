@@ -17,8 +17,8 @@ export const REMIND_DAYS = [0, 1, 3, 7] as const;
 export type RemindDays = (typeof REMIND_DAYS)[number];
 export const DEFAULT_REMIND_DAYS: RemindDays = 3;
 
-/** What happened when it was marked done (R87 AC2, AC7). */
-export const OUTCOMES = ['added', 'not_counted', 'not_added', 'skipped'] as const;
+/** What happened when it was marked done (R87 AC2, AC7). `regular` = it is in Plan › Regular already (R89 AC11). */
+export const OUTCOMES = ['added', 'not_counted', 'not_added', 'skipped', 'regular'] as const;
 export type Outcome = (typeof OUTCOMES)[number];
 
 /** A planned big payment / event — design §9.1 (R14). Belongs to one group (R14 AC7). */
@@ -30,6 +30,8 @@ export interface IUpcoming {
   amount: number;
   /** Calendar date at UTC midnight; past dates allowed (shown as overdue). */
   dueDate: Date;
+  /** The day of the month wanted for repeats (R89 AC2): stays 31 while February is due on the 28th. Missing = the due date's. */
+  dueDay?: number;
   repeat: Repeat;
   note?: string;
   /** R87 AC6. */
@@ -44,6 +46,10 @@ export interface IUpcoming {
   doneBy?: Types.ObjectId;
   expenseId?: Types.ObjectId;
   nextId?: Types.ObjectId;
+  /** The month's regular payment it ticked (outcome `regular`). */
+  tickedEntryId?: Types.ObjectId;
+  /** Only while Mark done is under way (services/upcoming-done.ts): what is still to be made. */
+  making?: { tick: boolean; expense?: Record<string, unknown> & { _id: Types.ObjectId }; next?: Record<string, unknown> & { _id: Types.ObjectId } };
   /** null = active; set on delete so Undo can restore it (R14 AC4). */
   deletedAt: Date | null;
 }
@@ -55,6 +61,7 @@ const upcomingSchema = new Schema<IUpcoming>(
     categoryId: { type: Schema.Types.ObjectId, ref: 'Category', required: true },
     amount: { type: Number, required: true, min: 0.01 },
     dueDate: { type: Date, required: true },
+    dueDay: { type: Number, min: 1, max: 31 },
     repeat: { type: String, enum: REPEATS, required: true, default: 'none' },
     note: { type: String, trim: true, maxlength: 200 },
     remindDays: { type: Number, enum: REMIND_DAYS, default: DEFAULT_REMIND_DAYS },
@@ -64,6 +71,8 @@ const upcomingSchema = new Schema<IUpcoming>(
     doneBy: { type: Schema.Types.ObjectId, ref: 'User' },
     expenseId: { type: Schema.Types.ObjectId, ref: 'Expense' },
     nextId: { type: Schema.Types.ObjectId, ref: 'Upcoming' },
+    tickedEntryId: { type: Schema.Types.ObjectId, ref: 'RegularEntry' },
+    making: { type: Schema.Types.Mixed },
     deletedAt: { type: Date, default: null },
   },
   {
@@ -75,7 +84,7 @@ const upcomingSchema = new Schema<IUpcoming>(
       transform: (doc: unknown, ret: Record<string, unknown>) => {
         toJsonOptions.transform(doc, ret);
         if (ret.dueDate instanceof Date) ret.dueDate = toIsoDate(ret.dueDate); // API sends YYYY-MM-DD
-        for (const internal of ['deletedAt', 'doneBy', 'expenseId', 'nextId']) delete ret[internal];
+        for (const internal of ['deletedAt', 'dueDay', 'doneBy', 'expenseId', 'nextId', 'tickedEntryId', 'making']) delete ret[internal];
         return ret;
       },
     },

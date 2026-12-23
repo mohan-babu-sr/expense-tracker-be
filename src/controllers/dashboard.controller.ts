@@ -153,7 +153,7 @@ export async function getDashboard(req: Request, res: Response): Promise<void> {
     // R43 AC2 (design §21.6): the family's open Upcoming items due by the end of the CURRENT month, overdue included.
     isCurrentMonth
       ? Upcoming.aggregate<{ amount: number }>([
-          { $match: { groupId, doneAt: null, deletedAt: null, dueDate: { $lt: monthEnd } } },
+          { $match: { groupId, doneAt: null, deletedAt: null, dueDate: { $lt: monthEnd }, ...countedOnly(excluded) } }, // R89 AC10
           { $group: { _id: null, amount: { $sum: '$amount' } } },
         ])
       : Promise.resolve([]),

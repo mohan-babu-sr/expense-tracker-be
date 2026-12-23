@@ -82,12 +82,13 @@ export function addDays(date: Date, days: number): Date {
  * Adds whole months to a UTC-midnight date, clamping to the last day of the target month
  * (R14 AC5): 31 Jan + 1 → 28 Feb (29 in a leap year), 31 Mar + 3 → 30 Jun.
  * Plain `setUTCMonth` would roll over instead: 31 Jan + 1 → 3 Mar.
+ * `day` = the wanted day when the date itself was already shortened: 28 Feb (wanted 31) + 1 → 31 Mar (R89 AC2).
  */
-export function addMonthsClamped(date: Date, months: number): Date {
+export function addMonthsClamped(date: Date, months: number, day = date.getUTCDate()): Date {
   const y = date.getUTCFullYear();
   const m = date.getUTCMonth() + months;
   const lastDay = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
-  return new Date(Date.UTC(y, m, Math.min(date.getUTCDate(), lastDay)));
+  return new Date(Date.UTC(y, m, Math.min(day, lastDay)));
 }
 
 /** English month names — user-facing messages ("November 2026", "November recap"). One list (v13.4). */

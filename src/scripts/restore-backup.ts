@@ -100,17 +100,21 @@ async function main(): Promise<void> {
   // Indexes first (unique constraints apply while inserting; the TTL index keeps purging deleted expenses).
   for (const name of mongoose.modelNames()) await mongoose.model(name).createIndexes();
 
+  // Higher than any number a session from before can carry, so none of those works again (v18.2, R89 AC7).
+  const tokenVersion = Math.floor(Date.now() / 1000);
   const unusablePin = await hashSecret(randomBytes(32).toString('hex'));
   const userCollection = User.collection.collectionName;
   let ok = true;
   for (const [name, docs] of Object.entries(backup.collections)) {
     const rows = (docs as Record<string, unknown>[]).map((d) =>
-      name === userCollection ? { ...d, pinHash: unusablePin, failedAttempts: 0, lockedUntil: null, tokenVersion: 0 } : d,
+      name === userCollection ? { ...d, pinHash: unusablePin, failedAttempts: 0, lockedUntil: null, tokenVersion } : d,
     );
     const collection = db.collection(name);
-    for (let i = 0; i < rows.length; i += BATCH_SIZE) await collection.insertMany(rows.slice(i, i + BATCH_SIZE));
+    // Counted while writing, not afterwards: MongoDB may already have cleared rows past their date, e.g. expenses deleted more
+    // than 30 days ago (v18.4, R91 AC7).
+    let count = 0;
+    for (let i = 0; i < rows.length; i += BATCH_SIZE) count += (await collection.insertMany(rows.slice(i, i + BATCH_SIZE))).insertedCount;
     if (rows.length === 0) await db.createCollection(name).catch(() => undefined); // keep empty collections too
-    const count = await collection.countDocuments();
     const match = count === rows.length;
     ok &&= match;
     console.log(`  ${match ? '✔' : '✖'} ${name}: ${count}/${rows.length} documents`);

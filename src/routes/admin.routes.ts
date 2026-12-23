@@ -2,6 +2,8 @@ import { Router } from 'express';
 import {
   adminCreateGroup,
   adminCreateUser,
+  adminDeleteGroup,
+  adminDeleteUser,
   adminUpdateUser,
   approveUser,
   changeAdminPassword,
@@ -9,6 +11,7 @@ import {
   enableUser,
   listGroups,
   listUsers,
+  previewDeleteUser,
   rejectUser,
   removeUserEmail,
   removeUserPasskeys,
@@ -24,6 +27,7 @@ import {
   changeAdminPasswordSchema,
   createGroupSchema,
   createUserSchema,
+  deleteUserQuerySchema,
   listUsersQuerySchema,
   resetPinSchema,
   updateUserSchema,
@@ -50,10 +54,13 @@ adminRouter.use(requireAdmin());
 
 adminRouter.get('/groups', asyncHandler(listGroups));
 adminRouter.post('/groups', validate(createGroupSchema), asyncHandler(adminCreateGroup));
+adminRouter.delete('/groups/:id', asyncHandler(adminDeleteGroup)); // R91 AC3
 
 adminRouter.get('/users', validate(listUsersQuerySchema, 'query'), asyncHandler(listUsers));
 adminRouter.post('/users', validate(createUserSchema), asyncHandler(adminCreateUser));
 adminRouter.put('/users/:id', validate(updateUserSchema), asyncHandler(adminUpdateUser));
+adminRouter.get('/users/:id/delete-preview', asyncHandler(previewDeleteUser)); // R91 AC4
+adminRouter.delete('/users/:id', validate(deleteUserQuerySchema, 'query'), asyncHandler(adminDeleteUser));
 adminRouter.post('/users/:id/reset-pin', validate(resetPinSchema), asyncHandler(resetUserPin));
 adminRouter.post('/users/:id/approve', asyncHandler(approveUser));
 adminRouter.post('/users/:id/reject', asyncHandler(rejectUser));
@@ -72,4 +79,3 @@ adminRouter.get('/activity/unseen', asyncHandler(getActivityUnseen));
 // v17.9 (R84 AC8, design §44.3): a problem stays unread until its details are opened, or Mark all read.
 adminRouter.post('/activity/read', validate(activityReadSchema), asyncHandler(readActivity));
 adminRouter.post('/activity/read-all', asyncHandler(readAllActivity));
-adminRouter.post('/activity/seen', asyncHandler(readAllActivity)); // old cached admin app (v17.8); remove next version

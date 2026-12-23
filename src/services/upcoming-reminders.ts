@@ -6,6 +6,7 @@ import { forEachGroupWithDevices, mapLimit, SEND_AT_ONCE } from './batch';
 import { addDays, parseIsoDate, toIsoDate, todayIso } from './date-utils';
 import { round2 } from './money';
 import { claim, sendToUser, unclaim, type PushMessage } from './push';
+import { finishLeftovers } from './upcoming-done';
 
 /**
  * Daily Upcoming reminders — design §16.4 (R28 AC3, AC8). Called once a day by cron-job.org (POST /push/daily).
@@ -169,11 +170,11 @@ export async function runDaily({ dryRun = false, date = todayIso() } = {}): Prom
   const summary: DailySummary = { date, users: 0, notified: 0, skipped: 0, sent: 0, failed: 0, removed: 0, dryRun };
   if (dryRun) summary.preview = [];
 
-  // Active members with at least one device, one group at a time. v18.1 (R87 AC6): `notify.upcoming` / `daysBefore` are
-  // still stored (old apps send them) but no longer read
+  // Active members with at least one device, one group at a time
   // (v17.8, R83 AC3: a cursor, not every member in memory; up to 5 members of a group are sent to at once).
   // v17.6 (R81): members only — someone with no group yet has no group data to tell about.
   summary.users = await forEachGroupWithDevices({ status: 'active' }, async (groupId, members) => {
+    if (!dryRun) await finishLeftovers(groupId); // R89 AC5
     const items = await dueItemsOfGroup(groupId, today);
     await mapLimit(members, SEND_AT_ONCE, (user) => remindUser(user, items, dryRun, summary));
   });

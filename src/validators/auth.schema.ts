@@ -102,6 +102,10 @@ export type ResetPinByCodeBody = z.infer<typeof resetPinByCodeSchema>;
 export const emailStartSchema = z.strictObject({ pin: enteredSecret, email });
 export type EmailStartBody = z.infer<typeof emailStartSchema>;
 
+/** PUT /me/consent (R91 AC5–AC6): the version of the texts shown on the page. */
+export const consentSchema = z.strictObject({ version: z.number().int().min(1).max(1000) });
+export type ConsentBody = z.infer<typeof consentSchema>;
+
 /** POST /me/email/verify (R61 AC7). */
 export const emailVerifySchema = z.strictObject({ code: emailCode });
 export type EmailVerifyBody = z.infer<typeof emailVerifySchema>;
@@ -140,8 +144,8 @@ export const prefsSchema = z.strictObject({ safeToSpend: z.enum(SAFE_TO_SPEND_MO
 export type PrefsBody = z.infer<typeof prefsSchema>;
 export type UpdateMeBody = z.infer<typeof updateMeSchema>;
 
-/** PUT /me/pin (R13 AC4). */
-export const changePinSchema = z.strictObject({ currentPin: enteredSecret, newPin });
+/** PUT /me/pin (R13 AC4). `endpoint`: this device's notifications, which stay on (v18.2, R89 AC3). */
+export const changePinSchema = z.strictObject({ currentPin: enteredSecret, newPin, endpoint: z.string().max(1000).optional() });
 export type ChangePinBody = z.infer<typeof changePinSchema>;
 
 /** POST /me/verify-pin (R22 AC2) — re-enter the sign-in PIN to show hidden salaries. */

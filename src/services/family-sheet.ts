@@ -66,6 +66,7 @@ export interface ExportFor {
     email: string | null;
     joinedAt: Date | null;
     consentAt: Date | null;
+    mustAgree?: boolean;
     createdAt?: Date;
   };
   appVersion: string;
@@ -278,13 +279,22 @@ function regularItemsTab(items: ItemRow[]): SheetTab {
   };
 }
 
-type UpcomingRow = { title: string; categoryId: Types.ObjectId; amount: number; dueDate: Date; repeat: Repeat; note?: string; doneAt: Date | null; outcome?: Outcome };
+type UpcomingRow = { title: string; categoryId: Types.ObjectId; amount: number; dueDate: Date; repeat: Repeat; note?: string; doneAt: Date | null; outcome?: Outcome; paidAmount?: number };
+
+/** R89 AC10: did the finished payment become an expense? Empty = open, or done before v18.1. */
+const IN_EXPENSES: Readonly<Record<Outcome, string>> = {
+  added: 'Yes',
+  not_counted: 'Yes, not counted',
+  not_added: 'No',
+  skipped: 'No',
+  regular: 'No, a regular payment',
+};
 
 function upcomingTab(upcoming: UpcomingRow[], catOf: CatOf): SheetTab {
   return {
     name: 'Upcoming',
-    headers: ['Title', 'Category', 'Amount', 'Due date', 'Repeat', 'Status', 'Note'],
-    types: ['text', 'text', 'money', 'date', 'text', 'text', 'text'],
+    headers: ['Title', 'Category', 'Amount', 'Due date', 'Repeat', 'Status', 'Note', 'Amount paid', 'In Expenses'],
+    types: ['text', 'text', 'money', 'date', 'text', 'text', 'text', 'money', 'text'],
     rows: upcoming.map((u) => [
       u.title,
       catOf(u.categoryId),
@@ -293,6 +303,8 @@ function upcomingTab(upcoming: UpcomingRow[], catOf: CatOf): SheetTab {
       REPEAT_LABELS[u.repeat] ?? u.repeat,
       !u.doneAt ? 'Open' : u.outcome === 'skipped' ? 'Skipped' : 'Done',
       u.note ?? '',
+      u.paidAmount ?? null,
+      u.outcome ? IN_EXPENSES[u.outcome] : '',
     ]),
   };
 }
@@ -331,7 +343,7 @@ function aboutTab(group: { name: string; code: string }, expenseCount: number, o
       ['Last updated', `${updated} IST`],
       ['Expenses (all time)', String(expenseCount)],
       ['Overall savings', inr(overallSavings)],
-      ['Source', 'Expense Tracker — monthly Google Drive backup (R29)'],
+      ['Source', 'Expense Tracker — weekly Google Drive backup (R29)'],
     ],
   };
 }
@@ -415,7 +427,7 @@ function myAccountTab(user: ExportFor['user'], passkeys: number, pushDevices: nu
       ['Mobile', user.mobile],
       ['Email', user.email ?? 'None'],
       ['Joined this group', joined ? dayLabel(joined) : ''],
-      ['Agreed to the Terms on', user.consentAt ? dayLabel(user.consentAt) : 'Before v17.3'],
+      ['Agreed to the Terms on', user.consentAt ? dayLabel(user.consentAt) : user.mustAgree ? 'Not yet' : 'Before v17.3'],
       ['Face ID devices', String(passkeys)],
       ['Notification devices', String(pushDevices)],
     ],

@@ -5,8 +5,8 @@ import { Group } from '../models/group.model';
 import { User, type UserDoc, type UserStatus } from '../models/user.model';
 import { notCountedFieldsOf } from '../services/counted';
 import { maskMobile } from '../services/mask';
-import { leaveGroup, withdrawRequest } from '../services/account';
-import { ensureOwner, handOver } from '../services/owner';
+import { approveRequest, leaveGroup, rejectRequest } from '../services/account';
+import { handOver } from '../services/owner';
 import type { GroupCodeBody, GroupNameBody, GroupSettingsBody } from '../validators/group.schema';
 
 /**
@@ -114,11 +114,7 @@ async function findPendingOr404(req: Request) {
 /** POST /api/groups/current/pending/:userId/approve — any active member may approve (R13 AC2, AC7). */
 export async function approvePending(req: Request, res: Response): Promise<void> {
   const user = await findPendingOr404(req);
-  user.status = 'active';
-  user.joinedAt = new Date(); // R17 AC6 v13.4: salary expected from this month
-  user.groupExit = null; // v17.6 (R81 AC7): in a group again
-  await user.save();
-  await ensureOwner(user.groupId, 'none'); // v17.6 (design §41.2): a group with no owner left gets one
+  if (!(await approveRequest(user._id, groupIdOf(req)))) throw new HttpError(404, 'Join request not found');
   res.status(204).end();
 }
 
@@ -128,7 +124,7 @@ export async function rejectPending(req: Request, res: Response): Promise<void> 
   // v17.5 (design §40.2): the same clean-up as Cancel request — passkeys, devices, codes, then the account. Its
   // session stops working: requireAuth can't find the account any more. v17.6 (R81 AC7): someone who was in a
   // group before goes back to "no group yet" instead.
-  await withdrawRequest(user);
+  await rejectRequest(user);
   res.status(204).end();
 }
 
