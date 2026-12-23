@@ -6,6 +6,7 @@ import { adminRouter } from './admin.routes';
 import { authRouter, meRouter } from './auth.routes';
 import { backupRouter } from './backup.routes';
 import { groupRouter } from './group.routes';
+import { notificationRouter } from './notification.routes';
 import { budgetRouter } from './budget.routes';
 import { categoryRouter } from './category.routes';
 import { dashboardRouter } from './dashboard.routes';
@@ -63,3 +64,4 @@ apiRouter.use('/upcoming', memberOnly, upcomingRouter);
 apiRouter.use('/plan', memberOnly, planRouter);
 apiRouter.use('/regular-items', memberOnly, regularItemRouter);
 apiRouter.use('/savings', memberOnly, savingsRouter);
+apiRouter.use('/notifications', memberOnly, notificationRouter); // v17.9 (R84): the bell — own rows only

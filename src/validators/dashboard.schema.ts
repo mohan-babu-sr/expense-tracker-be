@@ -10,5 +10,7 @@ export type DashboardQuery = z.infer<typeof dashboardQuerySchema>;
 /** GET /dashboard/recap (R32) — `date` only on a test server (PUSH_DRY_RUN), like POST /push/daily. */
 export const recapQuerySchema = z.strictObject({
   date: isoDateSchema.optional(),
+  /** v17.9 (R84 AC7, design §44.1): that month's recap (the notification's link) — checked in the controller. */
+  month: monthSchema.optional(),
 });
 export type RecapQuery = z.infer<typeof recapQuerySchema>;

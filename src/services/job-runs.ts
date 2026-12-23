@@ -1,5 +1,6 @@
 import { Types, type QueryFilter } from 'mongoose';
 import { env } from '../config/env';
+import { Admin } from '../models/admin.model';
 import { Group } from '../models/group.model';
 import { JobRun, type IJobRun, type Job, type JobRunDetails, type JobStatus } from '../models/job-run.model';
 import { todayIso } from './date-utils';
@@ -159,6 +160,16 @@ export interface ActivityItem {
   details: JobRunDetails;
   /** Export rows: the group's name ("A deleted group" when it is gone); null for the other jobs. */
   groupName: string | null;
+  /** v17.9 (R84 AC8): what POST /activity/read takes — the row's id, or `missed:<job>:<YYYY-MM-DD>`. */
+  key: string;
+  /** v17.9 (R84 AC8): a problem whose details weren't opened yet. */
+  unread: boolean;
+}
+
+/** v17.9 (R84 AC8, design §44.3): what the admin has read — "Mark all read" time + opened computed rows. */
+export interface ActivityReadState {
+  seenAt: Date | null;
+  read: string[];
 }
 
 export interface ActivityTiles {
@@ -233,6 +244,8 @@ async function missedItems(now: Date): Promise<ActivityItem[]> {
     count: 1,
     details,
     groupName: null,
+    key: `missed:${job}:${todayIso(at)}`,
+    unread: false, // set by activityView, which knows what the admin has read
   });
 
   if (dailyEnabled()) {
@@ -273,7 +286,7 @@ export async function activityView(opts: {
   job?: Job;
   problems?: boolean;
   before?: Date;
-  seenAt: Date | null;
+  state: ActivityReadState;
   now?: Date;
 }): Promise<{ tiles: ActivityTiles | null; items: ActivityItem[]; more: boolean; unseen: number }> {
   const now = opts.now ?? new Date();
@@ -291,36 +304,68 @@ export async function activityView(opts: {
   const missed = missedAll.filter((m) => m.at < before && (!opts.job || m.job === opts.job));
   const names = await groupNames(stored.map((d) => d.groupId));
 
+  const { seenAt } = opts.state;
   const merged: ActivityItem[] = [
-    ...stored.map((d) => ({
-      id: String(d._id),
-      job: d.job,
-      status: viewStatus(d, now),
-      at: d.at,
-      endedAt: d.endedAt,
-      count: d.count ?? 1,
-      details: d.details ?? {},
-      groupName: d.job === 'export' ? (d.groupId && names.get(String(d.groupId))) || 'A deleted group' : null,
-    })),
-    ...missed,
+    ...stored.map((d) => {
+      const status = viewStatus(d, now);
+      return {
+        id: String(d._id),
+        job: d.job,
+        status,
+        at: d.at,
+        endedAt: d.endedAt,
+        count: d.count ?? 1,
+        details: d.details ?? {},
+        groupName: d.job === 'export' ? (d.groupId && names.get(String(d.groupId))) || 'A deleted group' : null,
+        key: String(d._id),
+        unread: isProblem(status) && !d.readAt && (!seenAt || d.at > seenAt),
+      };
+    }),
+    ...missed.map((m) => ({ ...m, unread: missedUnread(m, opts.state) })),
   ].sort((a, b) => b.at.getTime() - a.at.getTime());
 
   return {
     tiles: opts.before ? null : await tiles(now, missedAll),
     items: merged.slice(0, ACTIVITY_PAGE),
     more: merged.length > ACTIVITY_PAGE || stored.length > ACTIVITY_PAGE,
-    unseen: await unseenCount(opts.seenAt, now, missedAll),
+    unseen: await unseenCount(opts.state, now, missedAll),
   };
 }
 
-/** Problems that happened after the admin last opened the page (R83 AC9); never seen = the whole 90 days. */
-export async function unseenCount(seenAt: Date | null, now = new Date(), missed?: ActivityItem[]): Promise<number> {
-  const from = new Date(Math.max(seenAt?.getTime() ?? 0, now.getTime() - WINDOW_MS));
+const missedUnread = (m: ActivityItem, { seenAt, read }: ActivityReadState) =>
+  (!seenAt || m.at > seenAt) && !read.includes(m.key);
+
+/**
+ * One problem opened (R84 AC8) → the new read state, or null when there is no such stored row. A row that isn't a
+ * problem (yet) is left alone: a backup still `sent` may become Not confirmed later and must then be unread.
+ */
+export async function markActivityRead(
+  adminId: Types.ObjectId,
+  key: string,
+  state: ActivityReadState,
+  now = new Date(),
+): Promise<ActivityReadState | null> {
+  if (!key.startsWith('missed:')) {
+    if (!(await JobRun.exists({ _id: key }))) return null;
+    await JobRun.updateOne({ _id: key, readAt: null, ...problemFilter(now) }, { $set: { readAt: now } });
+    return state;
+  }
+  // Two atomic steps, so opening two rows at once keeps both keys; keys older than the history are dropped.
+  const oldest = todayIso(new Date(now.getTime() - WINDOW_MS));
+  const stale = state.read.filter((k) => k.slice(-10) < oldest);
+  if (stale.length) await Admin.updateOne({ _id: adminId }, { $pull: { activityRead: { $in: stale } } });
+  const doc = await Admin.findByIdAndUpdate(adminId, { $addToSet: { activityRead: key } }, { returnDocument: 'after' }).lean();
+  return { seenAt: state.seenAt, read: doc?.activityRead ?? [...state.read, key] };
+}
+
+/** Problems not opened yet and newer than the last Mark all read (R84 AC8); never = the whole 90 days. */
+export async function unseenCount(state: ActivityReadState, now = new Date(), missed?: ActivityItem[]): Promise<number> {
+  const from = new Date(Math.max(state.seenAt?.getTime() ?? 0, now.getTime() - WINDOW_MS));
   const [stored, computed] = await Promise.all([
-    JobRun.countDocuments({ at: { $gt: from, $lte: now }, ...problemFilter(now) }),
+    JobRun.countDocuments({ at: { $gt: from, $lte: now }, readAt: null, ...problemFilter(now) }),
     missed ?? missedItems(now),
   ]);
-  return stored + computed.filter((m) => m.at > from).length;
+  return stored + computed.filter((m) => m.at > from && missedUnread(m, state)).length;
 }
 
 async function tiles(now: Date, missed: ActivityItem[]): Promise<ActivityTiles> {

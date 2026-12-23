@@ -12,6 +12,15 @@ export const REPEAT_MONTHS: Record<Exclude<Repeat, 'none'>, number> = {
   yearly: 12,
 };
 
+/** "Remind" choices (R87 AC6): days before the due date; 0 = Off. For the whole group. */
+export const REMIND_DAYS = [0, 1, 3, 7] as const;
+export type RemindDays = (typeof REMIND_DAYS)[number];
+export const DEFAULT_REMIND_DAYS: RemindDays = 3;
+
+/** What happened when it was marked done (R87 AC2, AC7). */
+export const OUTCOMES = ['added', 'not_counted', 'not_added', 'skipped'] as const;
+export type Outcome = (typeof OUTCOMES)[number];
+
 /** A planned big payment / event — design §9.1 (R14). Belongs to one group (R14 AC7). */
 export interface IUpcoming {
   groupId: Types.ObjectId;
@@ -23,8 +32,18 @@ export interface IUpcoming {
   dueDate: Date;
   repeat: Repeat;
   note?: string;
+  /** R87 AC6. */
+  remindDays: RemindDays;
   /** null = open; set by "Mark done" (R14 AC5). */
   doneAt: Date | null;
+  /** R87: set together with doneAt. No outcome = done before v18.1 (or by an app from before it). */
+  outcome?: Outcome;
+  /** The amount of the expense that was added. */
+  paidAmount?: number;
+  /** For Undo only (design §47.1): who marked it, the expense it added, the next one it created. */
+  doneBy?: Types.ObjectId;
+  expenseId?: Types.ObjectId;
+  nextId?: Types.ObjectId;
   /** null = active; set on delete so Undo can restore it (R14 AC4). */
   deletedAt: Date | null;
 }
@@ -38,7 +57,13 @@ const upcomingSchema = new Schema<IUpcoming>(
     dueDate: { type: Date, required: true },
     repeat: { type: String, enum: REPEATS, required: true, default: 'none' },
     note: { type: String, trim: true, maxlength: 200 },
+    remindDays: { type: Number, enum: REMIND_DAYS, default: DEFAULT_REMIND_DAYS },
     doneAt: { type: Date, default: null },
+    outcome: { type: String, enum: OUTCOMES },
+    paidAmount: { type: Number },
+    doneBy: { type: Schema.Types.ObjectId, ref: 'User' },
+    expenseId: { type: Schema.Types.ObjectId, ref: 'Expense' },
+    nextId: { type: Schema.Types.ObjectId, ref: 'Upcoming' },
     deletedAt: { type: Date, default: null },
   },
   {
@@ -50,7 +75,7 @@ const upcomingSchema = new Schema<IUpcoming>(
       transform: (doc: unknown, ret: Record<string, unknown>) => {
         toJsonOptions.transform(doc, ret);
         if (ret.dueDate instanceof Date) ret.dueDate = toIsoDate(ret.dueDate); // API sends YYYY-MM-DD
-        delete ret.deletedAt; // internal
+        for (const internal of ['deletedAt', 'doneBy', 'expenseId', 'nextId']) delete ret[internal];
         return ret;
       },
     },

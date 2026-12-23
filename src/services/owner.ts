@@ -52,6 +52,7 @@ function tellNewOwner(userId: Types.ObjectId, groupId: Types.ObjectId, groupName
     body: bodyFor(why, by, groupName),
     url: '/settings?tab=members',
     tag: `owner-${groupId.toString()}`,
+    kind: 'owner',
   }).catch((err) => console.error('New-owner push failed:', (err as Error).message));
 }
 

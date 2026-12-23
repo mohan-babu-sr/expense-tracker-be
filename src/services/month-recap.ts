@@ -97,8 +97,10 @@ export function recapMessage(r: MonthRecap): PushMessage {
   return {
     title: `${MONTH_NAMES[Number(r.month.slice(5, 7)) - 1]} recap`,
     body: parts.join(' · '),
-    url: '/dashboard',
+    // v17.9 (R84 AC7, design §44.1): the Home card is gone — the link opens the full recap popup for this month.
+    url: `/dashboard?recap=${r.month}`,
     tag: 'recap',
+    kind: 'recap',
   };
 }
 

@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { REPEATS } from '../models/upcoming.model';
+import { OUTCOMES, REMIND_DAYS, REPEATS } from '../models/upcoming.model';
+import { todayIso } from '../services/date-utils';
 import { amountSchema, isoDateSchema, objectIdSchema, optionalTextSchema } from './common.schema';
 
 /** POST / PUT /upcoming body — R14 AC1. Past due dates are allowed (they show as overdue). */
@@ -10,8 +11,35 @@ export const upcomingBodySchema = z.object({
   dueDate: isoDateSchema,
   repeat: z.enum(REPEATS, { error: `Repeat must be one of ${REPEATS.join(', ')}` }).default('none'),
   note: optionalTextSchema(200, 'Note'),
+  // R87 AC6. Optional: an app from before v18.1 doesn't send it — a new item gets 3, an edited one keeps its own.
+  remindDays: z.union(REMIND_DAYS.map((d) => z.literal(d)), { error: 'Remind must be 0, 1, 3 or 7 days' }).optional(),
 });
 export type UpcomingBody = z.infer<typeof upcomingBodySchema>;
+
+/**
+ * POST /upcoming/:id/done (R87 AC2–AC3, design §47.2). No outcome = an app from before v18.1: done, nothing added.
+ * The expense's category and shop come from the item; the person can change only the amount, the date and Paid by.
+ */
+export const upcomingDoneSchema = z.preprocess(
+  (v) => v ?? {},
+  z
+    .object({
+      outcome: z.enum(OUTCOMES, { error: `Outcome must be one of ${OUTCOMES.join(', ')}` }).optional(),
+      expense: z
+        .object({
+          amount: amountSchema,
+          date: isoDateSchema.refine((d) => d <= todayIso(), { message: 'Date cannot be in the future' }),
+          userId: objectIdSchema,
+          allowDuplicate: z.boolean().optional(),
+        })
+        .optional(),
+    })
+    .refine((b) => !(b.outcome === 'added' || b.outcome === 'not_counted') || !!b.expense, {
+      message: 'The amount, date and payer are required',
+      path: ['expense'],
+    }),
+);
+export type UpcomingDoneBody = z.infer<typeof upcomingDoneSchema>;
 
 /** GET /upcoming?status=open|done (default open). */
 export const upcomingQuerySchema = z.object({

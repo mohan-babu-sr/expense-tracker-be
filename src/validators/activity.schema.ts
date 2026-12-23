@@ -17,6 +17,14 @@ export const activityQuerySchema = z.object({
 export type ActivityQuery = z.infer<typeof activityQuerySchema>;
 
 /**
+ * POST /admin/activity/read { key } (v17.9 R84 AC8, design §44.3): a stored row's id, or a computed Missed row's key.
+ */
+export const activityReadSchema = z.strictObject({
+  key: z.union([objectIdSchema, z.string().regex(/^missed:(backup|daily):\d{4}-\d{2}-\d{2}$/)], { error: 'Unknown activity key' }),
+});
+export type ActivityReadBody = z.infer<typeof activityReadSchema>;
+
+/**
  * POST /backup/report (R83 AC10, design §43.2) — sent by the Google script after it saved the backup, with the tries
  * that couldn't reach the server since its last good run. Strict: anything else → 400.
  */

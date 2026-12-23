@@ -115,6 +115,7 @@ export async function listGroups(_req: Request, res: Response): Promise<void> {
   const [groups, counts] = await Promise.all([
     Group.find().sort({ createdAt: -1 }),
     User.aggregate<{ _id: { groupId: Types.ObjectId; status: string }; n: number }>([
+      { $match: { groupId: { $ne: null } } }, // v17.9: people with no group (R81) are in no group's count
       { $group: { _id: { groupId: '$groupId', status: '$status' }, n: { $sum: 1 } } },
     ]),
   ]);

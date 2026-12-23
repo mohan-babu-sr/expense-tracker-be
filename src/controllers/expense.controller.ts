@@ -32,7 +32,7 @@ import type {
  * Validated body → document fields. Missing optional fields become `undefined` so PUT clears them.
  * `existing` (PUT): keeps the current spender valid even if they've since left / been disabled.
  */
-async function toExpenseFields(req: Request, body: ExpenseBody, existing?: IExpense) {
+export async function toExpenseFields(req: Request, body: ExpenseBody, existing?: IExpense) {
   const groupId = groupIdOf(req);
 
   if (!(await Category.exists({ _id: body.categoryId, groupId }))) {

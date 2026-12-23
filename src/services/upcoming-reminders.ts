@@ -1,6 +1,6 @@
 import type { Types } from 'mongoose';
 import { PushLog } from '../models/push-log.model';
-import { Upcoming } from '../models/upcoming.model';
+import { DEFAULT_REMIND_DAYS, REMIND_DAYS, Upcoming } from '../models/upcoming.model';
 import type { UserDoc } from '../models/user.model';
 import { forEachGroupWithDevices, mapLimit, SEND_AT_ONCE } from './batch';
 import { addDays, parseIsoDate, toIsoDate, todayIso } from './date-utils';
@@ -11,7 +11,7 @@ import { claim, sendToUser, unclaim, type PushMessage } from './push';
  * Daily Upcoming reminders — design §16.4 (R28 AC3, AC8). Called once a day by cron-job.org (POST /push/daily).
  *
  * Each open item is reminded at most three times, at its CURRENT stage only:
- *   before  — 1 ≤ days left ≤ the user's "days before" (1 / 3 / 7)
+ *   before  — 1 ≤ days left ≤ the item's "Remind" days (1 / 3 / 7; v18.1, R87 AC6 — was a setting of each member)
  *   day     — due today
  *   overdue — 1 to 7 days overdue (older ones aren't announced: e.g. long-forgotten items on the first run)
  * Stages are ranges, not exact days, so a missed run is caught up the next day; the push log makes each
@@ -20,8 +20,8 @@ import { claim, sendToUser, unclaim, type PushMessage } from './push';
 
 type Stage = 'before' | 'day' | 'overdue';
 
-/** Largest "days before" choice — the query window (NOTIFY_DAYS_BEFORE). */
-const MAX_DAYS_BEFORE = 7;
+/** Largest "Remind" choice — the query window. */
+const MAX_DAYS_BEFORE = Math.max(...REMIND_DAYS);
 /** Overdue items older than this aren't announced any more. */
 const OVERDUE_WINDOW_DAYS = 7;
 
@@ -34,6 +34,7 @@ interface DueItem {
   dueIso: string;
   daysLeft: number;
   category: string;
+  remindDays: number;
 }
 
 export interface DailyPreview {
@@ -45,7 +46,7 @@ export interface DailyPreview {
 
 export interface DailySummary {
   date: string;
-  /** Users with Upcoming notifications on and at least one device. */
+  /** Active members with at least one device. */
   users: number;
   /** Users who got a notification (dry run: would get one). */
   notified: number;
@@ -81,7 +82,7 @@ export function rupees(n: number): string {
 
 /** One notification for all of a user's reminders today (R28 AC3). Items arrive sorted by due date. */
 export function reminderMessage(items: DueItem[]): PushMessage {
-  const base = { url: '/upcoming', tag: 'upcoming' }; // same tag → replaces yesterday's on the device
+  const base = { url: '/upcoming', tag: 'upcoming', kind: 'upcoming' as const }; // same tag → replaces yesterday's on the device
   if (items.length === 1) {
     const [i] = items;
     return { ...base, title: `${i.title} — ${daysLeftWords(i.daysLeft)}`, body: `${rupees(i.amount)} · ${i.category}` };
@@ -106,6 +107,7 @@ async function dueItemsOfGroup(groupId: Types.ObjectId, today: Date): Promise<Du
     groupId,
     doneAt: null,
     deletedAt: null,
+    remindDays: { $ne: 0 }, // Off (R87 AC6)
     dueDate: { $gte: addDays(today, -OVERDUE_WINDOW_DAYS), $lte: addDays(today, MAX_DAYS_BEFORE) },
   })
     .sort({ dueDate: 1, _id: 1 })
@@ -119,15 +121,15 @@ async function dueItemsOfGroup(groupId: Types.ObjectId, today: Date): Promise<Du
       dueIso: toIsoDate(d.dueDate),
       daysLeft: Math.round((d.dueDate.getTime() - today.getTime()) / DAY_MS),
       category: category?.name ?? 'Other',
+      remindDays: d.remindDays ?? DEFAULT_REMIND_DAYS,
     };
   });
 }
 
 /** One member's reminders for today: only what they haven't been told yet (push log claims, §16.2). */
 async function remindUser(user: UserDoc, items: DueItem[], dryRun: boolean, summary: DailySummary): Promise<void> {
-  const daysBefore = user.notify?.daysBefore ?? 3;
   const candidates = items
-    .map((item) => ({ item, stage: stageOf(item.daysLeft, daysBefore) }))
+    .map((item) => ({ item, stage: stageOf(item.daysLeft, item.remindDays) }))
     .filter((c): c is { item: DueItem; stage: Stage } => c.stage !== null)
     .map((c) => ({ ...c, key: keyOf(user._id, c.item, c.stage) }));
 
@@ -167,10 +169,11 @@ export async function runDaily({ dryRun = false, date = todayIso() } = {}): Prom
   const summary: DailySummary = { date, users: 0, notified: 0, skipped: 0, sent: 0, failed: 0, removed: 0, dryRun };
   if (dryRun) summary.preview = [];
 
-  // Active members with Upcoming on (a missing `notify` = defaults = on) and at least one device, one group at a time
+  // Active members with at least one device, one group at a time. v18.1 (R87 AC6): `notify.upcoming` / `daysBefore` are
+  // still stored (old apps send them) but no longer read
   // (v17.8, R83 AC3: a cursor, not every member in memory; up to 5 members of a group are sent to at once).
   // v17.6 (R81): members only — someone with no group yet has no group data to tell about.
-  summary.users = await forEachGroupWithDevices({ status: 'active', 'notify.upcoming': { $ne: false } }, async (groupId, members) => {
+  summary.users = await forEachGroupWithDevices({ status: 'active' }, async (groupId, members) => {
     const items = await dueItemsOfGroup(groupId, today);
     await mapLimit(members, SEND_AT_ONCE, (user) => remindUser(user, items, dryRun, summary));
   });

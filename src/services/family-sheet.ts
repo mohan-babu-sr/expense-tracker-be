@@ -3,12 +3,13 @@ import { Budget } from '../models/budget.model';
 import { Category } from '../models/category.model';
 import { Expense, PAYMENT_METHOD_LABELS } from '../models/expense.model';
 import { MonthNote } from '../models/month-note.model';
+import { Notification, type NotificationKind } from '../models/notification.model';
 import { Passkey } from '../models/passkey.model';
 import { PushSubscription } from '../models/push-subscription.model';
 import { RegularItem, type IRegularItem } from '../models/regular-item.model';
 import { Salary } from '../models/salary.model';
 import { SavingsGoal } from '../models/savings-goal.model';
-import { Upcoming, type Repeat } from '../models/upcoming.model';
+import { Upcoming, type Outcome, type Repeat } from '../models/upcoming.model';
 import { User, type UserRole, type UserStatus } from '../models/user.model';
 import { excludedCategoryOf } from './counted';
 import { addMonths, currentMonth, toIsoDate, todayIso } from './date-utils';
@@ -116,7 +117,7 @@ export async function groupTabs(
   }
 
   const me = forUser.user._id;
-  const [goal, budgets, privateNotes, members, passkeys, pushDevices] = await Promise.all([
+  const [goal, budgets, privateNotes, members, passkeys, pushDevices, notifications] = await Promise.all([
     SavingsGoal.findOne({ groupId }).populate<{ updatedBy: { name: string } | null }>('updatedBy', 'name').lean(),
     Budget.find({ groupId }).lean(),
     // R82 AC2: the caller's OWN private notes only — never anyone else's.
@@ -125,6 +126,8 @@ export async function groupTabs(
     User.find({ groupId }, { name: 1, role: 1, status: 1, joinedAt: 1, createdAt: 1, mobile: 1 }).lean(),
     Passkey.countDocuments({ userId: me }),
     PushSubscription.countDocuments({ userId: me }),
+    // v17.9 (R84 AC9): the caller's own Notifications list (kept 90 days).
+    Notification.find({ userId: me }, { kind: 1, title: 1, body: 1, at: 1, readAt: 1 }).sort({ at: -1 }).lean(),
   ]);
   return [
     expensesSheet,
@@ -140,6 +143,7 @@ export async function groupTabs(
     privateNotesTab(privateNotes),
     membersTab(members),
     myAccountTab(forUser.user, passkeys, pushDevices),
+    notificationsTab(notifications),
     exportAboutTab(group, forUser.appVersion),
   ];
 }
@@ -274,7 +278,7 @@ function regularItemsTab(items: ItemRow[]): SheetTab {
   };
 }
 
-type UpcomingRow = { title: string; categoryId: Types.ObjectId; amount: number; dueDate: Date; repeat: Repeat; note?: string; doneAt: Date | null };
+type UpcomingRow = { title: string; categoryId: Types.ObjectId; amount: number; dueDate: Date; repeat: Repeat; note?: string; doneAt: Date | null; outcome?: Outcome };
 
 function upcomingTab(upcoming: UpcomingRow[], catOf: CatOf): SheetTab {
   return {
@@ -287,7 +291,7 @@ function upcomingTab(upcoming: UpcomingRow[], catOf: CatOf): SheetTab {
       u.amount,
       toIsoDate(u.dueDate),
       REPEAT_LABELS[u.repeat] ?? u.repeat,
-      u.doneAt ? 'Done' : 'Open',
+      !u.doneAt ? 'Open' : u.outcome === 'skipped' ? 'Skipped' : 'Done',
       u.note ?? '',
     ]),
   };
@@ -415,6 +419,29 @@ function myAccountTab(user: ExportFor['user'], passkeys: number, pushDevices: nu
       ['Face ID devices', String(passkeys)],
       ['Notification devices', String(pushDevices)],
     ],
+  };
+}
+
+const KIND_LABELS: Record<NotificationKind, string> = {
+  upcoming: 'Upcoming payment',
+  budget: 'Budget',
+  limit: 'Monthly limit',
+  recap: 'Month recap',
+  join: 'Join request',
+  owner: 'New owner',
+};
+
+/** "21 Dec 2026, 9:00 am" in IST. */
+const whenLabel = (d: Date) =>
+  d.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' });
+
+/** v17.9 (R84 AC9, design §44.1): the caller's Notifications list, newest first — before About (About stays last). */
+function notificationsTab(rows: { kind: NotificationKind; title: string; body: string; at: Date; readAt: Date | null }[]): SheetTab {
+  return {
+    name: 'Notifications',
+    headers: ['When', 'Kind', 'Title', 'Text', 'Read'],
+    types: ['text', 'text', 'text', 'text', 'text'],
+    rows: rows.map((n) => [whenLabel(n.at), KIND_LABELS[n.kind], n.title, n.body, n.readAt ? whenLabel(n.readAt) : 'Not read']),
   };
 }
 

@@ -15,14 +15,26 @@ import { monthRecap, recapMonthFor } from '../services/month-recap';
 import { round2 } from '../services/money';
 import { getInsights, getRunningTotals, getSetup } from '../services/insights';
 
+/** How far back `?month=` may go (R84 AC7): the Notifications list keeps rows 90 days. */
+const RECAP_MONTHS_BACK = 3;
+
 /**
  * GET /api/dashboard/recap — last month's recap while today is the 1st–7th (R32 AC2, design §18.7);
  * 204 after the 7th or when that month had no expenses. `?date=` is for test servers only.
  */
 export async function getRecap(req: Request, res: Response): Promise<void> {
-  const { date } = req.query as RecapQuery;
+  const { date, month: asked } = req.query as RecapQuery;
   if (date && !env.PUSH_DRY_RUN) throw new HttpError(400, '`date` is only allowed on a test server');
-  const month = recapMonthFor(date ?? todayIso());
+  const today = date ?? todayIso();
+  // v17.9 (R84 AC7, design §44.1): `?month=` = the recap notification's link → that month, any day of the month,
+  // for the 3 months before this one (the list keeps rows 90 days). Without it: as before (old cached apps).
+  if (asked) {
+    const thisMonth = today.slice(0, 7);
+    if (asked >= thisMonth || asked < addMonths(thisMonth, -RECAP_MONTHS_BACK)) {
+      throw new HttpError(400, `A recap is only there for the ${RECAP_MONTHS_BACK} months before this one`);
+    }
+  }
+  const month = asked ?? recapMonthFor(today);
   const recap = month ? await monthRecap(groupIdOf(req), month) : null;
   if (!recap) {
     res.status(204).end();

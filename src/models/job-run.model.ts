@@ -54,6 +54,8 @@ export interface IJobRun {
   key: string | null;
   /** Error rows: how many times the same error happened within the hour. 1 for everything else. */
   count: number;
+  /** v17.9 (R84 AC8): when the admin opened this problem's details; null = not opened. Only problems are ever marked. */
+  readAt: Date | null;
 }
 
 export type JobRunDoc = HydratedDocument<IJobRun>;
@@ -70,6 +72,7 @@ const jobRunSchema = new Schema<IJobRun>(
     details: { type: Schema.Types.Mixed, default: () => ({}) },
     key: { type: String, default: null },
     count: { type: Number, default: 1 },
+    readAt: { type: Date, default: null },
   },
   { minimize: false },
 );

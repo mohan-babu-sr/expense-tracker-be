@@ -3,6 +3,7 @@ import path from 'node:path';
 import type { Types } from 'mongoose';
 import webpush, { WebPushError } from 'web-push';
 import { env } from '../config/env';
+import { Notification, type NotificationKind } from '../models/notification.model';
 import { PushLog } from '../models/push-log.model';
 import { PushSubscription, type PushSubscriptionDoc } from '../models/push-subscription.model';
 
@@ -26,7 +27,15 @@ export interface PushMessage {
   url: string;
   /** Same tag = the new notification replaces the old one on the device (e.g. yesterday's reminders). */
   tag: string;
+  /**
+   * v17.9 (R84 AC1, design §44.1): which kind it is — `sendToUser` keeps a copy in the member's Notifications list.
+   * Required, so a new sender can't forget it.
+   */
+  kind: NotificationKind;
 }
+
+/** A message without a kind: Settings › Send a test (`sendToEndpoint`) — never kept in the list. */
+export type TestPushMessage = Omit<PushMessage, 'kind'>;
 
 export interface SendResult {
   sent: number;
@@ -36,7 +45,8 @@ export interface SendResult {
 }
 
 /** A message recorded instead of sent when PUSH_DRY_RUN is on (tests only, design §16.8). */
-export interface DryRunRecord extends PushMessage {
+export interface DryRunRecord extends TestPushMessage {
+  kind?: NotificationKind;
   userId: string;
   devices: number;
 }
@@ -56,7 +66,7 @@ function recordDryRun(record: DryRunRecord): void {
  * The payload shape Angular's service worker (`ngsw-worker.js`) understands: it shows `notification`, and on tap
  * `onActionClick.default` focuses an open app window and navigates it to `url`, or opens a new one (R28 AC5).
  */
-export function buildPayload(message: PushMessage): string {
+export function buildPayload(message: TestPushMessage): string {
   return JSON.stringify({
     notification: {
       title: message.title,
@@ -72,6 +82,18 @@ export function buildPayload(message: PushMessage): string {
       },
     },
   });
+}
+
+/**
+ * Keeps the message in the user's Notifications list (v17.9, R84 AC1). Never throws into the sender: a failed write
+ * only costs the list row, never the push itself (already sent).
+ */
+async function keepInList(userId: Types.ObjectId, message: PushMessage): Promise<void> {
+  try {
+    await Notification.create({ userId, kind: message.kind, title: message.title, body: message.body, url: message.url });
+  } catch (err) {
+    console.error('Keeping a notification in the list failed:', (err as Error).message);
+  }
 }
 
 /** True when the push service says this subscription no longer exists (app uninstalled, permission revoked…). */
@@ -107,24 +129,33 @@ function tally(outcomes: Array<'sent' | 'failed' | 'removed'>): SendResult {
   };
 }
 
-/** Sends one message to every device of a user. With no devices it does nothing (all zeros). */
+/**
+ * Sends one message to every device of a user. With no devices it does nothing (all zeros).
+ * v17.9 (R84 AC1, design §44.1): when at least one device accepted it, the message is also kept as ONE row in the
+ * user's Notifications list (not one per device). Nobody accepted → no row, so a `sendOnce` retry writes it once.
+ */
 export async function sendToUser(userId: Types.ObjectId, message: PushMessage): Promise<SendResult> {
   const subs = await PushSubscription.find({ userId });
   if (!subs.length) return { sent: 0, failed: 0, removed: 0 };
+  let result: SendResult;
   if (env.PUSH_DRY_RUN) {
     recordDryRun({ ...message, userId: userId.toString(), devices: subs.length });
-    return { sent: subs.length, failed: 0, removed: 0 };
+    result = { sent: subs.length, failed: 0, removed: 0 };
+  } else if (!env.PUSH_ENABLED) {
+    return { sent: 0, failed: subs.length, removed: 0 };
+  } else {
+    const payload = buildPayload(message);
+    result = tally(await Promise.all(subs.map((s) => sendToSubscription(s, payload))));
   }
-  if (!env.PUSH_ENABLED) return { sent: 0, failed: subs.length, removed: 0 };
-  const payload = buildPayload(message);
-  return tally(await Promise.all(subs.map((s) => sendToSubscription(s, payload))));
+  if (result.sent > 0) await keepInList(userId, message);
+  return result;
 }
 
-/** Sends to one specific device of a user (Settings → Send test notification, R28 AC6). */
+/** Sends to one specific device of a user (Settings → Send test notification, R28 AC6). Never kept in the list. */
 export async function sendToEndpoint(
   userId: Types.ObjectId,
   endpoint: string,
-  message: PushMessage,
+  message: TestPushMessage,
 ): Promise<'sent' | 'failed' | 'removed' | 'not-found'> {
   const sub = await PushSubscription.findOne({ userId, endpoint });
   if (!sub) return 'not-found';

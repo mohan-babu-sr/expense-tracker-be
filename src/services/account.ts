@@ -7,6 +7,7 @@ import { Feedback } from '../models/feedback.model';
 import { ExtraIncome } from '../models/extra-income.model';
 import { Group } from '../models/group.model';
 import { MonthNote } from '../models/month-note.model';
+import { Notification } from '../models/notification.model';
 import { Passkey } from '../models/passkey.model';
 import { RegularEntry } from '../models/regular-entry.model';
 import { RegularItem } from '../models/regular-item.model';
@@ -112,6 +113,7 @@ export async function removeAccount(user: UserDoc): Promise<void> {
     MonthNote.deleteMany({ ownerId: userId }), // private notes only (shared ones have ownerId null)
     Passkey.deleteMany({ userId }),
     Feedback.deleteMany({ userId }), // v17.7 (R82 AC8): their feedback goes with the account
+    Notification.deleteMany({ userId }), // v17.9 (R84 AC9): their Notifications list goes too
     removeSubscriptionsOf(userId),
     WebauthnChallenge.deleteMany({ userId }),
     EmailCode.deleteMany(user.email ? { $or: [{ userId }, { email: user.email }] } : { userId }),
@@ -149,6 +151,8 @@ export async function leaveGroup(user: UserDoc, reason: GroupExit['reason']): Pr
   } else {
     await MonthNote.deleteMany({ groupId, ownerId: user._id }); // private notes only, as an admin move (R13 AC8)
   }
+  // v17.9 (R84 AC9, design §44.1): their Notifications list points into the old group — it goes.
+  await Notification.deleteMany({ userId: user._id });
   user.groupId = null;
   user.role = 'member';
   user.joinedAt = null;

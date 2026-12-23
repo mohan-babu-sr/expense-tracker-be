@@ -4,6 +4,7 @@ import mongoose from 'mongoose';
 import { Admin } from '../models/admin.model';
 import { EmailCode } from '../models/email-code.model';
 import { JobRun } from '../models/job-run.model';
+import { Notification } from '../models/notification.model';
 import { MailLog } from '../models/mail-log.model';
 import { Passkey } from '../models/passkey.model';
 import { PushLog } from '../models/push-log.model';
@@ -21,11 +22,12 @@ export const BACKUP_VERSION = 1;
 
 /**
  * Left out: secrets and device-specific data that are useless (or dangerous) after a restore (R29 AC2), and the
- * operational logs (email counters, push log, v17.8 Activity history `job_runs` — R83 AC7).
+ * operational logs (email counters, push log, v17.8 Activity history `job_runs` — R83 AC7), and v17.9 the members'
+ * Notifications lists (R84 AC9: copies of pushes, kept 90 days — like the push log).
  * Names come from the models, so a renamed collection can't silently slip into the file.
  */
 export const EXCLUDED_COLLECTIONS: ReadonlySet<string> = new Set(
-  [Admin, Passkey, WebauthnChallenge, PushSubscription, PushLog, EmailCode, MailLog, JobRun].map((m) => m.collection.collectionName),
+  [Admin, Passkey, WebauthnChallenge, PushSubscription, PushLog, EmailCode, MailLog, JobRun, Notification].map((m) => m.collection.collectionName),
 );
 
 /** Per-user secrets / counters removed from every user document (a short PIN's bcrypt hash is brute-forceable). */

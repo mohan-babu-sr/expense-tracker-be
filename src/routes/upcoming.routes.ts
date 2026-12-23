@@ -5,12 +5,13 @@ import {
   listUpcoming,
   markUpcomingDone,
   restoreUpcoming,
+  undoUpcomingDone,
   updateUpcoming,
 } from '../controllers/upcoming.controller';
 import { asyncHandler } from '../middleware/async-handler';
 import { objectIdParam } from '../middleware/object-id-param';
 import { validate } from '../middleware/validate';
-import { upcomingBodySchema, upcomingQuerySchema } from '../validators/upcoming.schema';
+import { upcomingBodySchema, upcomingDoneSchema, upcomingQuerySchema } from '../validators/upcoming.schema';
 
 /** /api/upcoming — R14, design §9.2. Any active member may add / edit (like expenses). */
 export const upcomingRouter = Router();
@@ -21,4 +22,5 @@ upcomingRouter.post('/', validate(upcomingBodySchema), asyncHandler(createUpcomi
 upcomingRouter.put('/:id', validate(upcomingBodySchema), asyncHandler(updateUpcoming));
 upcomingRouter.delete('/:id', asyncHandler(deleteUpcoming));
 upcomingRouter.post('/:id/restore', asyncHandler(restoreUpcoming));
-upcomingRouter.post('/:id/done', asyncHandler(markUpcomingDone));
+upcomingRouter.post('/:id/done', validate(upcomingDoneSchema), asyncHandler(markUpcomingDone));
+upcomingRouter.post('/:id/undo', asyncHandler(undoUpcomingDone)); // R87 AC5
