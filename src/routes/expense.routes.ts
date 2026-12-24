@@ -20,6 +20,7 @@ import {
   expenseBulkSchema,
   expenseBodySchema,
   newExpenseBodySchema,
+  expenseExportSchema,
   expenseFilterSchema,
   expenseListQuerySchema,
   hintsQuerySchema,
@@ -58,7 +59,14 @@ expenseRouter.post('/bulk', bulkLimiter, validate(expenseBulkSchema), asyncHandl
 // Must be registered BEFORE '/:id' — otherwise Express matches "merchants" / "export" as an id.
 expenseRouter.get('/merchants', validate(merchantQuerySchema, 'query'), asyncHandler(listMerchants));
 expenseRouter.get('/hints', validate(hintsQuerySchema, 'query'), asyncHandler(getHints));
-expenseRouter.get('/export', validate(expenseFilterSchema, 'query'), asyncHandler(exportExpenses));
+const exportLimiter = makeLimiter({
+  windowMs: 60_000,
+  limit: 20,
+  keyGenerator: byMember,
+  message: 'Too many exports — wait a minute',
+});
+expenseRouter.post('/export', exportLimiter, validate(expenseExportSchema), asyncHandler(exportExpenses)); // R95
+expenseRouter.get('/export', exportLimiter, validate(expenseFilterSchema, 'query'), asyncHandler(exportExpenses)); // R95 AC9
 
 expenseRouter.get('/:id', asyncHandler(getExpense));
 expenseRouter.put('/:id', validate(expenseBodySchema), asyncHandler(updateExpense));

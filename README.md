@@ -80,7 +80,7 @@ Every address starts with `/api`. Group data needs a signed-in, approved member,
 | `/me` | Own account: name, PIN, email, passkeys, notification devices and choices, consent, export, feedback, join, create or leave a group, delete |
 | `/groups` | The group, join requests, settings; owner: name, invite code, make owner, remove a member |
 | `/categories` | Categories; deleting a used one moves its expenses (owner) |
-| `/expenses` | Add, change, delete, restore; filters, many at once, CSV export, suggestions |
+| `/expenses` | Add, change, delete, restore; filters, many at once, Excel export, suggestions |
 | `/upcoming` | Payments to come: mark done, undo, restore |
 | `/budgets` | Category budgets and monthly limits (only the owner changes them) |
 | `/dashboard` | Home: summary, `/insights`, `/running`, `/recap` |

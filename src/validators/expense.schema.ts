@@ -65,6 +65,17 @@ export const expenseFilterSchema = z
   .refine((f) => !f.from || !f.to || f.from <= f.to, { message: '"from" must be on or before "to"', path: ['to'] });
 export type ExpenseFilter = z.infer<typeof expenseFilterSchema>;
 
+/** Export (R95): at most this many ticked (or unticked after Select all) expenses in one request. */
+export const EXPORT_MAX_IDS = 500;
+const exportIds = z.array(objectIdSchema).max(EXPORT_MAX_IDS, `At most ${EXPORT_MAX_IDS} expenses at once`);
+
+/** POST /expenses/export: the list's filter; `ids` = only these; `exceptIds` = the filter without these. */
+export const expenseExportSchema = z.intersection(
+  expenseFilterSchema,
+  z.object({ ids: exportIds.min(1, 'Select at least one expense').optional(), exceptIds: exportIds.optional() }),
+);
+export type ExpenseExportBody = z.infer<typeof expenseExportSchema>;
+
 /** GET /expenses/merchants?q= (R1 AC1a). Empty q → most-used merchants. */
 export const merchantQuerySchema = z.object({
   q: z.string().trim().max(50).optional(),

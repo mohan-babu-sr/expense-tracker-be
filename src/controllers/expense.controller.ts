@@ -3,11 +3,12 @@ import type { Types } from 'mongoose';
 import { groupIdOf } from '../middleware/auth';
 import { HttpError } from '../middleware/error-handler';
 import { Category } from '../models/category.model';
-import type { ICategory } from '../models/category.model';
-import { EXPENSE_POPULATE, Expense, PAYMENT_METHOD_LABELS, type IExpense } from '../models/expense.model';
+import { EXPENSE_POPULATE, Expense, type IExpense } from '../models/expense.model';
+import { Group } from '../models/group.model';
 import { User } from '../models/user.model';
-import { toCsv } from '../services/csv';
 import { addDays, parseIsoDate, toIsoDate, todayIso } from '../services/date-utils';
+import { expenseSheet } from '../services/expense-sheet';
+import { fileSlug, toXlsx } from '../services/xlsx';
 import { buildExpenseFilter, escapeRegex } from '../services/filter-builder';
 import { budgetAlertsAfterResponse } from '../services/budget-alerts';
 import { assertNotDuplicate } from '../services/duplicates';
@@ -16,7 +17,7 @@ import { excludedCategoryOf } from '../services/counted';
 import { round2 } from '../services/money';
 import type {
   ExpenseBody,
-  ExpenseFilter,
+  ExpenseExportBody,
   ExpenseListQuery,
   HintsQuery,
   MerchantQuery,
@@ -210,40 +211,26 @@ export async function getHints(req: Request, res: Response): Promise<void> {
 }
 
 /**
- * GET /api/expenses/export — currently filtered expenses as CSV (R9).
- * Same filters as the list (no pagination), same order (newest first).
+ * POST /api/expenses/export (v18.8, R95, design §55.1) → an Excel file: the ticked expenses (`ids`), or everything the filter
+ * matches except `exceptIds`. GET with the filter in the address stays for apps not updated yet (R95 AC9).
  */
 export async function exportExpenses(req: Request, res: Response): Promise<void> {
-  const excluded = await excludedCategoryOf(groupIdOf(req));
-  const { filter, from, to } = buildExpenseFilter(req.query as unknown as ExpenseFilter, groupIdOf(req), excluded);
+  const body = (req.method === 'GET' ? req.query : req.body) as unknown as ExpenseExportBody;
+  const groupId = groupIdOf(req);
+  const excluded = await excludedCategoryOf(groupId);
+  const { filter, from, to } = buildExpenseFilter(body, groupId, excluded);
+  if (body.exceptIds?.length) filter._id = { $nin: body.exceptIds };
+  const chosen = body.ids ? { groupId, deletedAt: null, _id: { $in: body.ids } } : null; // ticked → the filter doesn't matter
 
-  // lean(): plain objects, no Mongoose document overhead — faster for thousands of rows.
-  const expenses = await Expense.find(filter)
-    .sort({ date: -1, _id: -1 })
-    .populate<{ category: ICategory | null }>('category', 'name')
-    .populate<{ user: { name: string } | null }>('user', 'name')
-    .lean();
+  const group = await Group.findById(groupId, 'name').lean();
+  const sheet = await expenseSheet(chosen ?? filter, chosen ? null : { from, to }, excluded, group?.name ?? '');
+  if (!sheet) throw new HttpError(404, 'There is nothing to export');
 
-  const ddmmyyyy = (d: Date) => toIsoDate(d).split('-').reverse().join('-'); // 2026-11-06 → 06-11-2026
-  const csv = toCsv(
-    ['Date', 'User', 'Category', 'Amount', 'Counted', 'Merchant', 'Payment Method', 'Note'], // Counted: R42 AC10
-    expenses.map((e) => [
-      ddmmyyyy(e.date),
-      e.user?.name ?? '', // member name (R12 v2); empty if the account was deleted
-      e.category?.name ?? '',
-      e.amount.toFixed(2),
-      excluded && e.categoryId.equals(excluded) ? 'No' : 'Yes',
-      e.merchant,
-      e.paymentMethod ? PAYMENT_METHOD_LABELS[e.paymentMethod] : '',
-      e.note,
-    ]),
-  );
-
-  // Open-ended ranges: no "from" → "start"; no "to" → today.
-  const fileName = `expenses_${from ?? 'start'}_${to ?? todayIso()}.csv`;
-  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-  res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
-  res.send(csv);
+  const name = `expense-tracker-${fileSlug(group?.name ?? '')}-expenses-${sheet.filePart}.xlsx`;
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.setHeader('Content-Disposition', `attachment; filename="${name}"`);
+  res.setHeader('Cache-Control', 'no-store');
+  res.send(toXlsx([sheet.tab]));
 }
 
 /** GET /api/expenses/:id (R3). */

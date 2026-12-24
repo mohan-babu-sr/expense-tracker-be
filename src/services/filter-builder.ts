@@ -7,7 +7,7 @@ import { addDays, currentMonth, monthRange, parseIsoDate, toIsoDate } from './da
 export interface BuiltExpenseFilter {
   /** MongoDB filter — always includes `groupId` and `deletedAt: null`. */
   filter: QueryFilter<IExpense>;
-  /** Inclusive date range as YYYY-MM-DD (null = open-ended). Used for the CSV file name (T5). */
+  /** Inclusive date range as YYYY-MM-DD (null = open-ended). Used for the export's period and file name. */
   from: string | null;
   to: string | null;
 }

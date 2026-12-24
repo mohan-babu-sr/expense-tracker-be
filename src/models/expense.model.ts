@@ -5,7 +5,7 @@ import { toJsonOptions } from './to-json';
 export const PAYMENT_METHODS = ['Cash', 'UPI', 'Card', 'NetBanking', 'Other'] as const;
 export type PaymentMethod = (typeof PAYMENT_METHODS)[number];
 
-/** Human-readable labels (CSV export). The client has its own `payment-method-label` pipe. */
+/** Human-readable labels (Excel export). The client has its own `payment-method-label` pipe. */
 export const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
   Cash: 'Cash',
   UPI: 'UPI',
