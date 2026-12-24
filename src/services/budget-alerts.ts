@@ -57,6 +57,7 @@ export async function checkBudgetAlerts(groupId: Types.ObjectId, month: string):
   // Own monthly limit (R15) → only that member.
   for (const row of rows) {
     if (row.status === null || row.status === 'ok' || row.limit === null || row.percent === null) continue;
+    if (row.limit <= 0 && row.spent === 0) continue; // v19.2 (R100 AC9): gave the limit away (R98) and spent nothing
     const message: PushMessage =
       row.status === 'warning'
         ? { url: '/budgets', tag: 'budget-me', kind: 'limit', title: `You've used ${pct(row.percent)} of your monthly limit`, body: `${rupees(row.balance!)} left of ${rupees(row.limit)}` }

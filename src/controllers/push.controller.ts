@@ -90,6 +90,9 @@ export async function testPush(req: Request, res: Response): Promise<void> {
  */
 let running: Promise<void> | null = null;
 
+/** For a clean stop of the server (design §59.1): the daily run in progress, if any. */
+export const dailyRun = (): Promise<void> => running ?? Promise.resolve();
+
 export async function daily(req: Request, res: Response): Promise<void> {
   if (!env.PUSH_ENABLED || !env.PUSH_CRON_KEY) throw pushDisabled();
   if (!keyMatches(req.get('x-cron-key'), env.PUSH_CRON_KEY)) throw new HttpError(401, 'Wrong or missing cron key');

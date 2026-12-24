@@ -4,12 +4,13 @@ import { daily, publicKey } from '../controllers/push.controller';
 import { asyncHandler } from '../middleware/async-handler';
 import { validate } from '../middleware/validate';
 import { dailyQuerySchema } from '../validators/push.schema';
-import { makeLimiter } from '../middleware/rate-limit';
+import { byMember, makeLimiter } from '../middleware/rate-limit';
 
-/** A few calls per minute is plenty for "Send test" and the daily cron call (design §16.3). */
+/** "Send test": a few a minute per person (design §16.3; per IP before v19.2, which all families share behind Vercel). */
 export const pushLimiter = makeLimiter({
   windowMs: 60 * 1000,
   limit: 5,
+  keyGenerator: byMember,
   message: 'Too many requests. Please wait a minute and try again.',
 });
 

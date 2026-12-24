@@ -100,17 +100,21 @@ export async function createUpcoming(req: Request, res: Response): Promise<void>
 /** PUT /api/upcoming/:id — full replace, same body as POST (R14 AC4). */
 export async function updateUpcoming(req: Request, res: Response): Promise<void> {
   const item = await findOpenOr409(req);
-  item.set(await toFields(req, req.body as UpcomingBody, item));
-  await item.save();
-  await item.populate('category');
-  res.json(item);
+  const { note, ...fields } = await toFields(req, req.body as UpcomingBody, item);
+  const saved = await Upcoming.findOneAndUpdate(
+    { _id: item._id, ...openIn(item.groupId) }, // v19.2 (R100 AC7): not if somebody marked it done meanwhile
+    note === undefined ? { $set: fields, $unset: { note: 1 } } : { $set: { ...fields, note } }, // no note = cleared
+    { returnDocument: 'after', runValidators: true },
+  ).populate('category');
+  if (!saved) throw alreadyDone();
+  res.json(saved);
 }
 
 /** DELETE /api/upcoming/:id → 204. Soft delete so Undo can restore it (R14 AC4). */
 export async function deleteUpcoming(req: Request, res: Response): Promise<void> {
   const item = await findOpenOr409(req);
-  item.deletedAt = new Date();
-  await item.save();
+  const { matchedCount } = await Upcoming.updateOne({ _id: item._id, ...openIn(item.groupId) }, { $set: { deletedAt: new Date() } });
+  if (!matchedCount) throw alreadyDone();
   res.status(204).end();
 }
 

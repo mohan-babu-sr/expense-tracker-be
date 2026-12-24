@@ -1,7 +1,7 @@
 import type { Types } from 'mongoose';
 import { User } from '../models/user.model';
 import { memberBudget } from './budget-status';
-import { MONTH_NAMES, currentMonth } from './date-utils';
+import { MONTH_NAMES } from './date-utils';
 import { rupees } from './due-reminders';
 import { activeIn } from './members';
 import { sendToUser } from './push';
@@ -44,7 +44,7 @@ export async function tellOther(
     kind: 'transfer',
     title,
     body: parts.filter(Boolean).join(' · '),
-    url: month === currentMonth() ? '/budgets' : `/budgets?month=${month}`,
+    url: `/budgets?month=${month}`, // always with the month: Budgets may be open on another one (R100 AC5)
     tag: `transfer-${transferId}`, // a later change replaces it on the phone
   });
 }

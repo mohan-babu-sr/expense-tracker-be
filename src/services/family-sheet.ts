@@ -6,6 +6,7 @@ import { MonthNote } from '../models/month-note.model';
 import { Notification, type NotificationKind } from '../models/notification.model';
 import { Passkey } from '../models/passkey.model';
 import { PushSubscription } from '../models/push-subscription.model';
+import { RegularEntry } from '../models/regular-entry.model';
 import { RegularItem, type IRegularItem } from '../models/regular-item.model';
 import { Salary } from '../models/salary.model';
 import { SavingsGoal } from '../models/savings-goal.model';
@@ -119,18 +120,19 @@ export async function groupTabs(
   }
 
   const me = forUser.user._id;
-  const [goal, budgets, privateNotes, members, passkeys, pushDevices, notifications, transfers] = await Promise.all([
+  const [goal, budgets, privateNotes, members, passkeys, pushDevices, notifications, transfers, entries] = await Promise.all([
     SavingsGoal.findOne({ groupId }).populate<{ updatedBy: { name: string } | null }>('updatedBy', 'name').lean(),
     Budget.find({ groupId }).lean(),
     // R82 AC2: the caller's OWN private notes only — never anyone else's.
     MonthNote.find({ groupId, ownerId: me, text: { $ne: '' } }).sort({ month: -1 }).lean(),
     // Only what members already see of each other (design §42.1): no email, mobile masked.
-    User.find({ groupId }, { name: 1, role: 1, status: 1, joinedAt: 1, createdAt: 1, mobile: 1 }).lean(),
+    User.find({ groupId }, { name: 1, role: 1, status: 1, joinedAt: 1, createdAt: 1, mobile: 1, monthlyLimit: 1 }).lean(),
     Passkey.countDocuments({ userId: me }),
     PushSubscription.countDocuments({ userId: me }),
     // v17.9 (R84 AC9): the caller's own Notifications list (kept 90 days).
     Notification.find({ userId: me }, { kind: 1, title: 1, body: 1, at: 1, readAt: 1 }).sort({ at: -1 }).lean(),
     allTransfers(groupId), // v19.0 (R98 AC9)
+    RegularEntry.find({ groupId }).sort({ month: -1, name: 1 }).populate<{ paidBy: { name: string } | null }>('paidBy', 'name').lean(), // v19.2 (R100 AC8)
   ]);
   return [
     expensesSheet,
@@ -141,6 +143,7 @@ export async function groupTabs(
     budgetsTab(budgets, catOf),
     transfersTab(transfers),
     regular,
+    regularByMonthTab(entries),
     upcomingSheet,
     categoriesTab(categories, excluded),
     { ...shared, name: 'Shared notes' },
@@ -388,6 +391,16 @@ function transfersTab(transfers: TransferRow[]): SheetTab {
   };
 }
 
+/** v19.2 (R100 AC8): each month's regular payments as they were, newest month first — also of items deleted since. */
+function regularByMonthTab(entries: { month: string; name: string; amount: number; paidAt: Date | null; paidBy: { name: string } | null }[]): SheetTab {
+  return {
+    name: 'Regular by month',
+    headers: ['Month', 'Name', 'Amount', 'Paid on', 'Marked paid by'],
+    types: ['month', 'text', 'money', 'date', 'text'],
+    rows: entries.map((e) => [e.month, e.name, e.amount, e.paidAt ? todayIso(e.paidAt) : null, e.paidAt ? (e.paidBy?.name ?? 'Former member') : '']),
+  };
+}
+
 function categoriesTab(
   categories: { _id: Types.ObjectId; name: string; isDefault?: boolean; isSystem?: boolean }[],
   excluded: Types.ObjectId | null,
@@ -414,16 +427,16 @@ const STATUS_LABELS: Record<UserStatus, string> = { active: 'Active', pending: '
 
 /** Everyone in the group, owner first. Mobile as members see it (last 5 digits, R74 AC7) — the caller's too. */
 function membersTab(
-  members: { name: string; role: UserRole; status: UserStatus; mobile: string; joinedAt?: Date | null; createdAt?: Date }[],
+  members: { name: string; role: UserRole; status: UserStatus; mobile: string; joinedAt?: Date | null; createdAt?: Date; monthlyLimit?: number | null }[],
 ): SheetTab {
   const sorted = [...members].sort((a, b) => Number(b.role === 'owner') - Number(a.role === 'owner') || a.name.localeCompare(b.name));
   return {
     name: 'Members',
-    headers: ['Name', 'Role', 'Joined', 'Mobile', 'Status'],
-    types: ['text', 'text', 'date', 'text', 'text'],
+    headers: ['Name', 'Role', 'Joined', 'Mobile', 'Status', 'Monthly limit'],
+    types: ['text', 'text', 'date', 'text', 'text', 'money'],
     rows: sorted.map((m) => {
       const joined = m.status === 'pending' ? null : (m.joinedAt ?? m.createdAt ?? null);
-      return [m.name, ROLE_LABELS[m.role], joined ? todayIso(joined) : null, maskMobile(m.mobile), STATUS_LABELS[m.status]];
+      return [m.name, ROLE_LABELS[m.role], joined ? todayIso(joined) : null, maskMobile(m.mobile), STATUS_LABELS[m.status], m.monthlyLimit ?? null];
     }),
   };
 }

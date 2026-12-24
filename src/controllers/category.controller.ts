@@ -182,6 +182,10 @@ export async function deleteCategory(req: Request, res: Response): Promise<void>
   await Budget.deleteOne({ groupId: category.groupId, categoryId: category._id }); // its budget is meaningless now
   // Upcoming items don't block the delete (they are plans, not records) — they move to "Other" (R14) or the chosen one.
   const other = target ?? (await Category.findOne({ groupId: category.groupId, isSystem: true }));
-  if (other) await Upcoming.updateMany({ groupId: category.groupId, categoryId: category._id }, { categoryId: other._id });
+  if (other) {
+    await Upcoming.updateMany({ groupId: category.groupId, categoryId: category._id }, { categoryId: other._id });
+    // v19.2 (R100 AC7): an expense saved while this ran, or a deleted one that Undo may still bring back.
+    await Expense.updateMany({ groupId: category.groupId, categoryId: category._id }, { $set: { categoryId: other._id } });
+  }
   res.status(204).end();
 }

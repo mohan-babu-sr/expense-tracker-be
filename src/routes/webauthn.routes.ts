@@ -15,7 +15,7 @@ import {
   registerVerifySchema,
 } from '../validators/webauthn.schema';
 import { ipKeyGenerator } from 'express-rate-limit';
-import { makeLimiter } from '../middleware/rate-limit';
+import { makeLimiter, pinLimiter } from '../middleware/rate-limit';
 
 /**
  * Passkey sign-in limit (v13.3, SEC-AUTH-002): 20 FAILED requests per 15 min per IP + passkey id (options requests
@@ -47,6 +47,7 @@ webauthnRouter.post(
   '/register/options',
   requireAuth,
   requireUser,
+  pinLimiter,
   validate(registerOptionsSchema),
   asyncHandler(registerOptions),
 );

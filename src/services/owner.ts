@@ -1,4 +1,5 @@
 import type { Types } from 'mongoose';
+import { HttpError } from '../middleware/error-handler';
 import { Group } from '../models/group.model';
 import { User, type UserDoc } from '../models/user.model';
 import { sendToUser } from './push';
@@ -75,9 +76,10 @@ export async function ensureOwner(groupId: Types.ObjectId | null, why: OwnerWhy,
 
 /** Make owner (R81 AC3): `target` becomes owner, then `from` a member — in that order, so there is always one. */
 export async function handOver(from: UserDoc, target: UserDoc, groupName: string): Promise<void> {
-  target.role = 'owner';
-  await target.save();
+  // v19.2 (R100 AC7): only while they are still an active member, or the group would end up without an owner.
+  const { matchedCount } = await User.updateOne({ _id: target._id, ...activeIn(from.groupId!) }, { $set: { role: 'owner' } });
+  if (!matchedCount) throw new HttpError(404, 'Member not found');
   from.role = 'member';
   await from.save();
-  tellNewOwner(target._id, target.groupId!, groupName, 'handed', from.name);
+  tellNewOwner(target._id, from.groupId!, groupName, 'handed', from.name);
 }

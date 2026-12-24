@@ -1,9 +1,11 @@
+import type { Server } from 'node:http';
 import mongoose from 'mongoose';
 import { env } from './config/env'; // first import: loads & validates .env
 import { connectDb } from './config/db';
 import { createApp } from './app';
 import { alert } from './services/alerts';
 import { seedAdmin } from './services/seed';
+import { dailyRun } from './controllers/push.controller';
 
 /**
  * Makes the database indexes match the schemas exactly (design §8.4): creates missing indexes and DROPS
@@ -26,6 +28,23 @@ async function syncIndexes(): Promise<void> {
 process.on('unhandledRejection', (reason) => void alert('Server crash', reason, 'background task'));
 process.on('uncaughtExceptionMonitor', (err) => void alert('Server crash', err, 'uncaught exception'));
 
+/** How long a stop waits for work in progress; hosts usually end the process by force after 30 s. */
+const STOP_WAIT_MS = 10_000;
+
+/**
+ * v19.2 (R100 AC7, design §59.1): the host sends SIGTERM before a deploy or restart. No new requests; the running ones and the
+ * daily run get up to 10 s (then 1 s more for the notifications sent after an answer), so nothing is cut off half-way.
+ */
+async function stop(server: Server): Promise<void> {
+  console.log('Stopping: finishing the running requests');
+  const closed = new Promise<void>((done) => server.close(() => done()));
+  server.closeIdleConnections();
+  await Promise.race([Promise.all([closed, dailyRun()]), new Promise((r) => setTimeout(r, STOP_WAIT_MS))]);
+  await new Promise((r) => setTimeout(r, 1000));
+  await mongoose.disconnect().catch(() => undefined);
+  process.exit(0);
+}
+
 // Start-up order (design §3, §8): env → connect DB → seed admin → listen → sync indexes (v18.7, R94 AC6: the first
 // answer doesn't wait for them; a failure alerts the owner, the server keeps running and the next start tries again).
 // (Default categories are now seeded per group when a group is created — R13 AC10.)
@@ -39,7 +58,7 @@ async function main(): Promise<void> {
   const app = createApp();
   // Express 5 calls this callback ALSO when listening fails, with the error — without the check it printed
   // "listening" even when Windows refused the port (EACCES: port inside a Hyper-V/WSL reserved range).
-  app.listen(env.PORT, (err?: Error) => {
+  const server = app.listen(env.PORT, (err?: Error) => {
     if (err) {
       const code = (err as NodeJS.ErrnoException).code;
       const hint =
@@ -54,6 +73,7 @@ async function main(): Promise<void> {
     console.log(`API listening on http://localhost:${env.PORT}/api`);
     syncIndexes().catch((e) => void alert('Database indexes not updated', e, 'start-up'));
   });
+  process.once('SIGTERM', () => void stop(server));
 }
 
 main().catch((err: unknown) => {

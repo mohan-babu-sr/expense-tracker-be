@@ -47,6 +47,20 @@ export function errorHandler(err: unknown, req: Request, res: Response, _next: N
     return;
   }
 
+  // v19.2 (R100 AC6): anything else express.json() refuses (unknown encoding or charset, a cut-off upload) is the request's
+  // fault, not the server's: its own 4xx, and no alert to the owner.
+  const { type, status } = (typeof err === 'object' && err !== null ? err : {}) as { type?: unknown; status?: unknown };
+  if (typeof type === 'string' && typeof status === 'number' && status >= 400 && status < 500) {
+    res.status(status).json({ message: "This request can't be read" });
+    return;
+  }
+
+  // v19.2 (R100 AC7): somebody deleted it between reading and saving it.
+  if (err instanceof Error && err.name === 'DocumentNotFoundError') {
+    res.status(404).json({ message: 'This was just deleted' });
+    return;
+  }
+
   // Mongoose: invalid ObjectId in a query. Ids in the URL are checked first (objectIdParam → 404); this is the
   // fallback, also 404 (v13.4, ARCH-PLAN-004): a malformed id is just an id that doesn't exist.
   if (err instanceof Error && err.name === 'CastError') {

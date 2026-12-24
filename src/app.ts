@@ -34,7 +34,9 @@ export function createApp(): express.Express {
   app.use(cookieParser()); // fills req.cookies — the session cookie (design §8.1)
   // Skip the health check: the keep-awake pinger (design §8.5, T40) calls it every 10 min and would bury the
   // real requests in Render's logs.
-  app.use(morgan('dev', { skip: (req) => req.originalUrl === '/api/health' }));
+  // v19.2 (R100): the path only — after the `?` come searches and mobile numbers, which don't belong in a log.
+  morgan.token('path', (req) => ((req as express.Request).originalUrl ?? req.url ?? '').split('?')[0]);
+  app.use(morgan(':method :path :status :response-time ms - :res[content-length]', { skip: (req) => req.originalUrl === '/api/health' }));
 
   app.use('/api', apiRouter);
 

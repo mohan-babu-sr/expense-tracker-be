@@ -1,11 +1,29 @@
 import { z } from 'zod';
+import { env } from '../config/env';
 import { isoDateSchema } from './common.schema';
 
 /** Request bodies for notifications — design §16.3 (R28). */
 
 const base64url = z.string().regex(/^[A-Za-z0-9_-]+={0,2}$/, 'Must be base64url');
 
-/** The push service URL a browser gives us. Always https; length capped like the model. */
+/**
+ * v19.2 (R100 AC6): the browsers' own push services — Google (Chrome, Android, Samsung, Brave), Apple, Microsoft (Edge), Mozilla.
+ * The server posts to this address, so it must never be one somebody made up. A test server may use `push.example.test`.
+ */
+const PUSH_HOSTS = ['googleapis.com', 'google.com', 'push.apple.com', 'notify.windows.com', 'push.services.mozilla.com'];
+
+export function isPushService(endpoint: string): boolean {
+  try {
+    const { protocol, hostname, port } = new URL(endpoint);
+    if (protocol !== 'https:' || port) return false;
+    if (env.PUSH_DRY_RUN && hostname === 'push.example.test') return true;
+    return PUSH_HOSTS.some((h) => hostname === h || hostname.endsWith(`.${h}`));
+  } catch {
+    return false;
+  }
+}
+
+/** An address already saved (turn off, test, sign out): any https one, so an old row can still be removed. */
 export const endpointSchema = z
   .string()
   .trim()
@@ -21,7 +39,7 @@ export const endpointSchema = z
 /** POST /me/push-subscriptions — `PushSubscription.toJSON()` from the browser (expirationTime ignored). */
 export const subscribeSchema = z.strictObject({
   subscription: z.looseObject({
-    endpoint: endpointSchema,
+    endpoint: endpointSchema.refine(isPushService, 'Not a known notification service'),
     keys: z.looseObject({
       p256dh: base64url.min(80).max(100),
       auth: base64url.min(16).max(32),

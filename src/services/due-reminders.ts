@@ -61,10 +61,10 @@ export function daysLeftWords(daysLeft: number): string {
   return `in ${daysLeft} days`;
 }
 
-/** ₹18,000 / ₹1,250.50 / ₹1,20,000 — Indian digit grouping; paise only when there are any. */
+/** ₹18,000 / ₹1,250.50 / ₹1,20,000 — Indian digit grouping; paise only when there are any. A minus stands before the ₹, as in the app. */
 export function rupees(n: number): string {
   const digits = Number.isInteger(n) ? 0 : 2;
-  return `₹${n.toLocaleString('en-IN', { minimumFractionDigits: digits, maximumFractionDigits: digits })}`;
+  return `${n < 0 ? '-' : ''}₹${Math.abs(n).toLocaleString('en-IN', { minimumFractionDigits: digits, maximumFractionDigits: digits })}`;
 }
 
 /** One notification for all of a user's reminders of one source today (R28 AC3). Items arrive sorted by due date. */

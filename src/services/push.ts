@@ -6,6 +6,7 @@ import { env } from '../config/env';
 import { Notification, type NotificationKind } from '../models/notification.model';
 import { PushLog } from '../models/push-log.model';
 import { PushSubscription, type PushSubscriptionDoc } from '../models/push-subscription.model';
+import { isPushService } from '../validators/push.schema';
 
 /**
  * Web Push sending — design §16.4 (R28).
@@ -19,6 +20,8 @@ if (env.PUSH_ENABLED) {
 
 /** How long a push service keeps trying a device that is off: a reminder older than a day is stale. */
 const PUSH_TTL_SECONDS = 24 * 60 * 60;
+/** v19.2 (R100 AC6): a push service that doesn't answer must not hold up everybody else's reminders. */
+const PUSH_TIMEOUT_MS = 10_000;
 
 export interface PushMessage {
   title: string;
@@ -109,10 +112,15 @@ function isGone(err: unknown): boolean {
 
 /** Sends to one device. Gone → the subscription is deleted (R28 AC8). Never logs the endpoint (a capability URL). */
 async function sendToSubscription(sub: PushSubscriptionDoc, payload: string): Promise<'sent' | 'failed' | 'removed'> {
+  if (!isPushService(sub.endpoint)) {
+    console.error(`Push to subscription ${sub.id} skipped: not a known push service`); // saved before v19.2
+    return 'failed';
+  }
   try {
     await webpush.sendNotification({ endpoint: sub.endpoint, keys: sub.keys }, payload, {
       TTL: PUSH_TTL_SECONDS,
       urgency: 'normal',
+      timeout: PUSH_TIMEOUT_MS,
     });
     await PushSubscription.updateOne({ _id: sub._id }, { $set: { lastSuccessAt: new Date() } });
     return 'sent';

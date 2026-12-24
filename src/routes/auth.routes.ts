@@ -76,18 +76,34 @@ import { endpointBodySchema, notifySchema, subscribeSchema } from '../validators
 import { authenticationVerifySchema, emptySchema } from '../validators/webauthn.schema';
 import { pushLimiter } from './push.routes';
 import { recordRun } from '../services/job-runs';
-import { byMember, makeLimiter } from '../middleware/rate-limit';
+import { byMember, makeLimiter, pinLimiter } from '../middleware/rate-limit';
 
 /**
- * The account a sign-in / register request is about: normalized mobile, the email (register/verify, R61), or the
- * admin username.
+ * The field of the body that names the account, per route. Only this one is read (v19.2, R100): the limiters run before the
+ * body is checked, so with "whichever field is there" an extra made-up field gave every request its own count.
  */
+const ACCOUNT_FIELD: Readonly<Record<string, 'mobile' | 'account' | 'email' | 'username'>> = {
+  '/register/start': 'mobile',
+  '/register/verify': 'email',
+  '/reset-pin': 'account',
+  '/login': 'mobile',
+  '/sign-in/email/verify': 'email',
+  '/admin/login': 'username',
+};
+
+/** `/Login/` reaches the same route as `/login`. */
+const routeOf = (req: Request): string => req.path.toLowerCase().replace(/\/+$/, '');
+
+function textField(req: Request, field: string | undefined): string {
+  const value = field ? (req.body as Record<string, unknown> | undefined)?.[field] : undefined;
+  return typeof value === 'string' ? value.trim().toLowerCase() : '';
+}
+
+/** The account a sign-in / register request is about: normalized mobile, email, reset-pin's either-or, or the admin's name. */
 function accountOf(req: Request): string {
-  const body = (req.body ?? {}) as { mobile?: unknown; email?: unknown; account?: unknown; username?: unknown };
-  if (typeof body.mobile === 'string') return normalizeMobile(body.mobile);
-  if (typeof body.account === 'string') return `account:${normalizeMobile(body.account.trim().toLowerCase())}`; // reset-pin
-  if (typeof body.email === 'string') return `email:${body.email.trim().toLowerCase()}`;
-  if (typeof body.username === 'string') return `admin:${body.username.trim().toLowerCase()}`;
+  const field = ACCOUNT_FIELD[routeOf(req)];
+  const value = textField(req, field);
+  if (value) return `${field}:${field === 'mobile' || field === 'account' ? normalizeMobile(value) : value}`;
   // v17.5 (R80 AC1): a signed-in request without an account in the body (Delete my account) → its own bucket,
   // not one shared by everyone behind the same Vercel IPs.
   if (req.user) return `user:${String(req.user._id)}`;
@@ -95,11 +111,7 @@ function accountOf(req: Request): string {
 }
 
 /** The address (or account) a request may send an email to (R61, design §27.4). */
-function emailTargetOf(req: Request): string {
-  const body = (req.body ?? {}) as { email?: unknown; account?: unknown };
-  const target = typeof body.email === 'string' ? body.email : typeof body.account === 'string' ? body.account : '';
-  return target.trim().toLowerCase();
-}
+const emailTargetOf = (req: Request): string => textField(req, routeOf(req) === '/forgot-pin' ? 'account' : 'email');
 
 /**
  * Limit on sign-in / register (design §8.1): 20 FAILED requests per 15 minutes per **IP + account**.
@@ -194,10 +206,10 @@ meRouter.param('id', objectIdParam); // v13.4: malformed id → 404
 meRouter.use(requireAuth, requireUser);
 meRouter.put('/', validate(updateMeSchema), asyncHandler(updateMe));
 meRouter.put('/consent', validate(consentSchema), asyncHandler(saveConsent)); // R91 AC5–AC6
-meRouter.put('/pin', validate(changePinSchema), asyncHandler(changePin));
-meRouter.post('/verify-pin', validate(verifyPinSchema), asyncHandler(verifyPin));
+meRouter.put('/pin', pinLimiter, validate(changePinSchema), asyncHandler(changePin));
+meRouter.post('/verify-pin', pinLimiter, validate(verifyPinSchema), asyncHandler(verifyPin));
 // Email for PIN reset (R61 AC7, design §27.4).
-meRouter.post('/email/start', emailLimiter, validate(emailStartSchema), asyncHandler(emailStart));
+meRouter.post('/email/start', pinLimiter, emailLimiter, validate(emailStartSchema), asyncHandler(emailStart));
 meRouter.post('/email/verify', validate(emailVerifySchema), asyncHandler(emailVerify));
 // Fingerprint / Face ID devices and the salary unlock (R26 AC3–AC4, R27 — design §15.3).
 meRouter.get('/passkeys', asyncHandler(listPasskeys));

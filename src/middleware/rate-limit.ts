@@ -18,3 +18,14 @@ export const makeLimiter = ({ message, ...options }: LimitOptions): RequestHandl
 
 /** Counts per signed-in person, not per IP: behind the Vercel rewrite every family shares Vercel's IPs. */
 export const byMember = (req: Request): string => String(req.user!._id);
+
+/**
+ * v19.2 (R100): the routes that check a PIN inside a session, together 20 a minute per person. The lock after 5 wrong PINs is
+ * the real guard; this stops hundreds of tries sent at the same moment.
+ */
+export const pinLimiter = makeLimiter({
+  windowMs: 60 * 1000,
+  limit: 20,
+  keyGenerator: byMember,
+  message: 'Too many tries. Please wait a minute and try again.',
+});
