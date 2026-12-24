@@ -14,6 +14,7 @@ import { RegularItem } from '../models/regular-item.model';
 import { Salary } from '../models/salary.model';
 import { SavingsGoal } from '../models/savings-goal.model';
 import { Upcoming } from '../models/upcoming.model';
+import { Transfer } from '../models/transfer.model';
 import { User, type GroupExit, type UserDoc } from '../models/user.model';
 import { WebauthnChallenge } from '../models/webauthn-challenge.model';
 import { Withdrawal } from '../models/withdrawal.model';
@@ -86,6 +87,7 @@ const GROUP_DATA = [
   RegularItem,
   Salary,
   SavingsGoal,
+  Transfer,
   Upcoming,
   Withdrawal,
 ] as const;

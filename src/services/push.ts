@@ -36,9 +36,9 @@ export interface PushMessage {
 
 /**
  * Kept in the list even when no device got them (v18.3, R90 AC2): somebody waits for the owner's answer, and an owner without
- * phone notifications would never hear of it.
+ * phone notifications would never hear of it. v19.0 (R98 AC5): `transfer`, it changed the person's own limit.
  */
-const ALWAYS_IN_LIST: readonly NotificationKind[] = ['join'];
+const ALWAYS_IN_LIST: readonly NotificationKind[] = ['join', 'transfer'];
 
 /** A message without a kind: Settings › Send a test (`sendToEndpoint`) — never kept in the list. */
 export type TestPushMessage = Omit<PushMessage, 'kind'>;

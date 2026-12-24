@@ -6,7 +6,7 @@ import { Budget } from '../models/budget.model';
 import { Category } from '../models/category.model';
 import { Group } from '../models/group.model';
 import { User } from '../models/user.model';
-import { getBudgetStatuses, memberSpent, toMemberBudget } from '../services/budget-status';
+import { getBudgetStatuses, memberBudget } from '../services/budget-status';
 import { currentMonth } from '../services/date-utils';
 import { round2 } from '../services/money';
 import type { BudgetBody, BudgetQuery, MemberLimitBody } from '../validators/budget.schema';
@@ -14,7 +14,7 @@ import { activeIn } from '../services/members';
 
 /* Every query is scoped to the caller's group (design §8.2). Writes are owner-only (requireOwner, R15 AC5). */
 
-/** GET /api/budgets?month= → { overall, members, items } with spent / percent / status (R8, R15 AC2–AC4). */
+/** GET /api/budgets?month= → { overall, members, items, transfers } with spent / percent / status (R8, R15 AC2–AC4, R98 AC6). */
 export async function listBudgets(req: Request, res: Response): Promise<void> {
   const { month } = req.query as BudgetQuery;
   res.json(await getBudgetStatuses(groupIdOf(req), month ?? currentMonth()));
@@ -68,5 +68,5 @@ export async function setMemberLimit(req: Request, res: Response): Promise<void>
 
   user.monthlyLimit = limit === null ? null : round2(limit);
   await user.save();
-  res.json(toMemberBudget(user, await memberSpent(groupId, user._id, month ?? currentMonth())));
+  res.json(await memberBudget(groupId, user, month ?? currentMonth()));
 }

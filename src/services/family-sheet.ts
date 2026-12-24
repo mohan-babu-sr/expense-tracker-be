@@ -16,6 +16,7 @@ import { addMonths, currentMonth, toIsoDate, todayIso } from './date-utils';
 import { maskMobile } from './mask';
 import { nextDueMonth, round2 } from './plan';
 import { getSavings } from './savings';
+import { allTransfers, type TransferRow } from './transfers';
 
 /**
  * The family sheet (R29 AC4, design §17.2): ready-made tabs for the Google Apps Script, which only writes them.
@@ -118,7 +119,7 @@ export async function groupTabs(
   }
 
   const me = forUser.user._id;
-  const [goal, budgets, privateNotes, members, passkeys, pushDevices, notifications] = await Promise.all([
+  const [goal, budgets, privateNotes, members, passkeys, pushDevices, notifications, transfers] = await Promise.all([
     SavingsGoal.findOne({ groupId }).populate<{ updatedBy: { name: string } | null }>('updatedBy', 'name').lean(),
     Budget.find({ groupId }).lean(),
     // R82 AC2: the caller's OWN private notes only — never anyone else's.
@@ -129,6 +130,7 @@ export async function groupTabs(
     PushSubscription.countDocuments({ userId: me }),
     // v17.9 (R84 AC9): the caller's own Notifications list (kept 90 days).
     Notification.find({ userId: me }, { kind: 1, title: 1, body: 1, at: 1, readAt: 1 }).sort({ at: -1 }).lean(),
+    allTransfers(groupId), // v19.0 (R98 AC9)
   ]);
   return [
     expensesSheet,
@@ -137,6 +139,7 @@ export async function groupTabs(
     activity,
     savingsGoalsTab(goal),
     budgetsTab(budgets, catOf),
+    transfersTab(transfers),
     regular,
     upcomingSheet,
     categoriesTab(categories, excluded),
@@ -375,6 +378,16 @@ function budgetsTab(budgets: { categoryId: Types.ObjectId | null; amount: number
   };
 }
 
+/** v19.0 (R98 AC9): money members gave each other, newest first. */
+function transfersTab(transfers: TransferRow[]): SheetTab {
+  return {
+    name: 'Transfers',
+    headers: ['Date', 'From', 'To', 'Amount', 'Note'],
+    types: ['date', 'text', 'text', 'money', 'text'],
+    rows: transfers.map((t) => [t.date, t.from.name, t.to.name, t.amount, t.note ?? '']),
+  };
+}
+
 function categoriesTab(
   categories: { _id: Types.ObjectId; name: string; isDefault?: boolean; isSystem?: boolean }[],
   excluded: Types.ObjectId | null,
@@ -442,6 +455,7 @@ const KIND_LABELS: Record<NotificationKind, string> = {
   recap: 'Month recap',
   join: 'Join request',
   owner: 'New owner',
+  transfer: 'Transfer',
 };
 
 /** "21 Dec 2026, 9:00 am" in IST. */
