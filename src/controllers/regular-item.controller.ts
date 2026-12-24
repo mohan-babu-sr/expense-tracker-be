@@ -23,6 +23,8 @@ const fieldsOf = (b: RegularItemBody) => ({
   startMonth: b.startMonth,
   endMonth: b.endMonth,
   note: b.note,
+  ...(b.dueDay !== undefined && { dueDay: b.dueDay }),
+  ...(b.remindDays !== undefined && { remindDays: b.remindDays }),
 });
 
 async function findOr404(req: Request) {

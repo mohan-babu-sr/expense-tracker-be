@@ -73,6 +73,11 @@ export function daysInMonth(month: string): number {
   return new Date(Date.UTC(y, m, 0)).getUTCDate();
 }
 
+/** The day `day` of a `YYYY-MM` month as a UTC-midnight date; a shorter month uses its last day (R92 AC1). */
+export function dayOfMonth(month: string, day: number): Date {
+  return parseIsoDate(`${month}-${pad(Math.min(day, daysInMonth(month)))}`);
+}
+
 /** Adds whole days to a UTC-midnight date. */
 export function addDays(date: Date, days: number): Date {
   return new Date(date.getTime() + days * 86_400_000);

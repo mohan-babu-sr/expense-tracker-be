@@ -21,6 +21,7 @@ import type {
   HintsQuery,
   MerchantQuery,
 } from '../validators/expense.schema';
+import { activeIn } from '../services/members';
 
 /*
  * Every query in this file includes `groupId` (design §8.2 scoping rule): an id from another group behaves
@@ -43,7 +44,7 @@ export async function toExpenseFields(req: Request, body: ExpenseBody, existing?
   // member's expense must not take it over); otherwise must be an active member of this group.
   const userId = body.userId ?? existing?.userId.toString() ?? req.user!.id;
   const unchanged = existing && existing.userId.toString() === userId;
-  if (!unchanged && !(await User.exists({ _id: userId, groupId, status: 'active' }))) {
+  if (!unchanged && !(await User.exists({ _id: userId, ...activeIn(groupId) }))) {
     throw new HttpError(400, 'Validation failed', { userId: 'Not a member of this group' });
   }
 

@@ -15,6 +15,7 @@ import { entryToTick, regularMatcher } from '../services/regular-match';
 import { finishDone, finishLeftovers, untick } from '../services/upcoming-done';
 import type { UpcomingBody, UpcomingDoneBody, UpcomingQuery } from '../validators/upcoming.schema';
 import { toExpenseFields } from './expense.controller';
+import { openIn } from '../services/coming-up';
 
 /*
  * Upcoming (R14, design §9.2). Every query includes groupId (R14 AC7, design §8.2): another group's id → 404.
@@ -68,7 +69,7 @@ export async function listUpcoming(req: Request, res: Response): Promise<void> {
   const query =
     status === 'done'
       ? Upcoming.find({ groupId, deletedAt: null, doneAt: { $ne: null } }).sort({ doneAt: -1 }).limit(50)
-      : Upcoming.find({ groupId, deletedAt: null, doneAt: null }).sort({ dueDate: 1, _id: 1 });
+      : Upcoming.find(openIn(groupId)).sort({ dueDate: 1, _id: 1 });
   const items = await query.populate('category');
   if (status === 'done') {
     const me = req.user!._id;

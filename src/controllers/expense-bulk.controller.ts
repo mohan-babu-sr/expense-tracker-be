@@ -4,10 +4,10 @@ import { groupIdOf } from '../middleware/auth';
 import { HttpError } from '../middleware/error-handler';
 import { Category } from '../models/category.model';
 import { Expense, type IExpense } from '../models/expense.model';
-import { Group } from '../models/group.model';
 import { User } from '../models/user.model';
 import { budgetAlertsAfterResponse } from '../services/budget-alerts';
 import { excludedCategoryOf } from '../services/counted';
+import { planStartOf } from '../services/plan';
 import { parseIsoDate, toIsoDate, todayIso } from '../services/date-utils';
 import { round2 } from '../services/money';
 import { isSalaryMissing } from '../services/plan';
@@ -62,7 +62,7 @@ function closedMonthEffects(
   moves: Move[],
   action: ExpenseBulkBody['action'],
   excluded: Types.ObjectId | null,
-  planStartMonth: string | undefined,
+  planStartMonth: string | null,
 ): ClosedMonthEffect[] {
   const current = todayIso().slice(0, 7);
   const counted = (categoryId: string) => !excluded || String(excluded) !== categoryId;
@@ -136,8 +136,8 @@ export async function bulkExpenses(req: Request, res: Response): Promise<void> {
 
   // 5. Closed months (R31 AC4): the client asks once, then repeats without dryRun.
   if (body.dryRun) {
-    const [excluded, group] = await Promise.all([excludedCategoryOf(groupId), Group.findById(groupId, 'planStartMonth').lean()]);
-    res.json({ count: moves.length, closedMonths: closedMonthEffects(moves, body.action, excluded, group?.planStartMonth) });
+    const [excluded, planStart] = await Promise.all([excludedCategoryOf(groupId), planStartOf(groupId)]);
+    res.json({ count: moves.length, closedMonths: closedMonthEffects(moves, body.action, excluded, planStart) });
     return;
   }
 

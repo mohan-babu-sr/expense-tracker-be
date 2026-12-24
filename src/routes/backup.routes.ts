@@ -1,5 +1,4 @@
 import { Router } from 'express';
-import { rateLimit } from 'express-rate-limit';
 import { reportBackup } from '../controllers/activity.controller';
 import { getFamilySheet, getFullBackup } from '../controllers/backup.controller';
 import { asyncHandler } from '../middleware/async-handler';
@@ -7,17 +6,16 @@ import { backupKeyGuard } from '../middleware/backup-key';
 import { validate } from '../middleware/validate';
 import { backupReportSchema } from '../validators/activity.schema';
 import { sheetQuerySchema } from '../validators/backup.schema';
+import { makeLimiter } from '../middleware/rate-limit';
 
 /**
  * A weekly run (backup + sheet + report: at most 8 calls, retries 10–30 s apart) + a manual run fit easily; also slows
  * down key guessing (R29 AC5).
  */
-const backupLimiter = rateLimit({
+const backupLimiter = makeLimiter({
   windowMs: 60 * 1000,
   limit: 10,
-  standardHeaders: 'draft-8',
-  legacyHeaders: false,
-  message: { message: 'Too many requests. Please wait a minute and try again.' },
+  message: 'Too many requests. Please wait a minute and try again.',
 });
 
 /** /api/backup — no session: the Google Apps Script sends `X-Backup-Key` (R29, design §17.2). */

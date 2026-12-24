@@ -1,5 +1,4 @@
 import { Router } from 'express';
-import { rateLimit } from 'express-rate-limit';
 import {
   approvePending,
   changeGroupCode,
@@ -15,18 +14,17 @@ import { requireOwner } from '../middleware/auth';
 import { objectIdParam } from '../middleware/object-id-param';
 import { validate } from '../middleware/validate';
 import { groupCodeSchema, groupNameSchema, groupSettingsSchema } from '../validators/group.schema';
+import { byMember, makeLimiter } from '../middleware/rate-limit';
 
 /**
  * New invite code (v17.6 R81 AC2, design §41.3): 10 tries an hour per person. EVERY request counts (not only
  * failures): "taken" answers tell which codes exist, so this also limits guessing codes.
  */
-const codeLimiter = rateLimit({
+const codeLimiter = makeLimiter({
   windowMs: 60 * 60 * 1000,
   limit: 10,
-  keyGenerator: (req) => `code:${String(req.user!._id)}`,
-  standardHeaders: 'draft-8',
-  legacyHeaders: false,
-  message: { message: 'Too many tries. Please wait an hour and try again.' },
+  keyGenerator: byMember,
+  message: 'Too many tries. Please wait an hour and try again.',
 });
 
 /** /api/groups — mounted behind requireAuth + requireMember in routes/index.ts. */

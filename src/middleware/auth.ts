@@ -2,6 +2,7 @@ import type { Request, RequestHandler } from 'express';
 import { isValidObjectId, type Types } from 'mongoose';
 import { Admin } from '../models/admin.model';
 import { User } from '../models/user.model';
+import { withGroupSettings } from '../services/group-settings';
 import { clearSessionCookie, readSession } from '../services/session';
 import { asyncHandler } from './async-handler';
 import { HttpError } from './error-handler';
@@ -77,7 +78,7 @@ export const requireMember: RequestHandler = (req, _res, next) => {
   // v17.6 (R81 AC7, design §41.1): left or removed → the client shows the "no group yet" page.
   if (!req.user.groupId) throw new HttpError(403, 'You are not in a group', undefined, { code: 'NO_GROUP' });
   req.groupId = req.user.groupId;
-  next();
+  withGroupSettings(next); // v18.6 (R93 AC1): the group's settings are read once per request
 };
 
 /**

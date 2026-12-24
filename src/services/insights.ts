@@ -1,17 +1,18 @@
-import { Types } from 'mongoose';
+import type { Types } from 'mongoose';
 import { Category } from '../models/category.model';
 import { Expense } from '../models/expense.model';
-import { RegularEntry } from '../models/regular-entry.model';
 import { RegularItem } from '../models/regular-item.model';
 import { SavingsGoal } from '../models/savings-goal.model';
 import { Budget } from '../models/budget.model';
 import { Salary } from '../models/salary.model';
 import { Upcoming } from '../models/upcoming.model';
 import { User } from '../models/user.model';
-import { countedOnly, excludedCategoryOf } from './counted';
+import { countedIn, countedOnly, excludedCategoryOf } from './counted';
+import { openIn } from './coming-up';
 import { MONTH_NAMES, addDays, addMonths, daysInMonth, monthRange, parseIsoDate, todayIso } from './date-utils';
 import { round2 } from './money';
-import { ensureEntries, isPlanMonth, limitsTotalOf, planStartOf } from './plan';
+import { isPlanMonth, limitsTotalOf, planStartOf, unpaidRegularCount } from './plan';
+import { activeIn } from './members';
 
 /*
  * v14.1 (R49, R50, R52 AC2 — design §25.5): the dashboard's Insights card, "This month vs last" running totals and
@@ -169,23 +170,17 @@ export async function getInsights(groupId: Types.ObjectId, month: string): Promi
   const todayDate = parseIsoDate(today);
   const { start, end } = monthRange(month);
   const historyStart = monthRange(addMonths(month, -USUAL_MONTHS)).start;
-  const excluded = await excludedCategoryOf(groupId);
-  const counted = { groupId, deletedAt: null, ...countedOnly(excluded) };
-  const planStart = await planStartOf(groupId);
-  const inPlan = isPlanMonth(planStart, month);
-  if (inPlan && day >= REGULAR_FROM_DAY) await ensureEntries(groupId, month, planStart);
-
-  // No-spend days are counted from the group's first counted expense (a new family hasn't "not spent" before it).
-  const first = await Expense.findOne(counted, 'date').sort({ date: 1 }).lean();
-  const countFrom = first && first.date > start ? first.date : start;
+  const [excluded, planStart] = await Promise.all([excludedCategoryOf(groupId), planStartOf(groupId)]);
 
   type ByCatMonth = { _id: { c: Types.ObjectId; m: string }; amount: number };
-  const [bills, byCatMonth, days, [biggest], regularUnpaid] = await Promise.all([
-    Upcoming.find({ groupId, doneAt: null, deletedAt: null, dueDate: { $lte: addDays(todayDate, BILL_DUE_DAYS) } })
+  const [first, categories, bills, byCatMonth, days, [biggest], regularUnpaid] = await Promise.all([
+    Expense.findOne({ groupId, deletedAt: null, ...countedOnly(excluded) }, 'date').sort({ date: 1 }).lean(),
+    Category.find({ groupId }, 'name').lean(),
+    Upcoming.find({ ...openIn(groupId), dueDate: { $lte: addDays(todayDate, BILL_DUE_DAYS) } })
       .sort({ dueDate: 1, _id: 1 })
       .lean(),
     Expense.aggregate<ByCatMonth>([
-      { $match: { ...counted, date: { $gte: historyStart, $lt: end } } },
+      { $match: countedIn(groupId, historyStart, end, excluded) },
       {
         $group: {
           _id: { c: '$categoryId', m: { $dateToString: { format: '%Y-%m', date: '$date' } } },
@@ -194,14 +189,16 @@ export async function getInsights(groupId: Types.ObjectId, month: string): Promi
       },
     ]),
     // Days of this month BEFORE today that had counted spending (today isn't over yet).
-    Expense.distinct('date', { ...counted, date: { $gte: countFrom, $lt: todayDate } }),
-    Expense.find({ ...counted, date: { $gte: start, $lt: end } })
+    Expense.distinct('date', countedIn(groupId, start, todayDate, excluded)),
+    Expense.find(countedIn(groupId, start, end, excluded))
       .sort({ amount: -1, date: -1, _id: 1 })
       .limit(1)
       .populate('category', 'name')
       .lean<{ amount: number; merchant?: string; category?: { name: string } }[]>(),
-    inPlan && day >= REGULAR_FROM_DAY ? RegularEntry.countDocuments({ groupId, month, paidAt: null }) : Promise.resolve(null),
+    isPlanMonth(planStart, month) && day >= REGULAR_FROM_DAY ? unpaidRegularCount(groupId, month, planStart) : null,
   ]);
+  // No-spend days are counted from the group's first counted expense (a new family hasn't "not spent" before it).
+  const countFrom = first && first.date > start ? first.date : start;
 
   // Usual = average over the earlier full months that had ANY spending (a new family isn't compared with zeros).
   const earlier = new Set<string>();
@@ -216,11 +213,7 @@ export async function getInsights(groupId: Types.ObjectId, month: string): Promi
     }
     perCat.set(id, entry);
   }
-  const names = new Map(
-    (await Category.find({ _id: { $in: [...perCat.keys()].map((id) => new Types.ObjectId(id)) } }, 'name').lean()).map(
-      (c) => [c._id.toString(), c.name],
-    ),
-  );
+  const names = new Map(categories.map((c) => [c._id.toString(), c.name]));
   const monthsWithData = earlier.size;
 
   return pickInsights({
@@ -273,12 +266,7 @@ export async function getRunningTotals(groupId: Types.ObjectId, month: string): 
   const [rows, limits] = await Promise.all([
     Expense.aggregate<{ _id: { m: string; d: number }; amount: number }>([
       {
-        $match: {
-          groupId,
-          deletedAt: null,
-          date: { $gte: monthRange(prev).start, $lt: monthRange(month).end },
-          ...countedOnly(excluded),
-        },
+        $match: countedIn(groupId, monthRange(prev).start, monthRange(month).end, excluded),
       },
       {
         $group: {
@@ -310,7 +298,7 @@ export async function getSetup(groupId: Types.ObjectId, userId: Types.ObjectId) 
   const [salary, firstExpense, limitUser, budget, regular, goal] = await Promise.all([
     Salary.exists({ groupId, userId, month }),
     Expense.exists({ groupId, userId, deletedAt: null }),
-    User.exists({ groupId, status: 'active', monthlyLimit: { $gt: 0 } }),
+    User.exists({ ...activeIn(groupId), monthlyLimit: { $gt: 0 } }),
     Budget.exists({ groupId }), // category budgets are set on the same Budgets page
     RegularItem.exists({ groupId, deletedAt: null }),
     SavingsGoal.exists({ groupId }),

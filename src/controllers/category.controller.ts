@@ -8,6 +8,7 @@ import { Expense } from '../models/expense.model';
 import { Group } from '../models/group.model';
 import { Upcoming } from '../models/upcoming.model';
 import type { CategoryBody, DeleteCategoryQuery } from '../validators/category.schema';
+import { forgetGroupSettings, groupSettingsOf } from '../services/group-settings';
 
 /* Every query is scoped to the caller's group (design §8.2) — each group has its own categories. */
 
@@ -40,7 +41,7 @@ async function findOr404(req: Request) {
 
 /** The group's not-counted category id as a string, or null (R42 — whatever the R43 AC1 setting). */
 async function notCountedIdOf(groupId: Types.ObjectId): Promise<string | null> {
-  const group = await Group.findById(groupId, 'notCountedCategoryId').lean();
+  const group = await groupSettingsOf(groupId);
   return group?.notCountedCategoryId ? String(group.notCountedCategoryId) : null;
 }
 
@@ -93,6 +94,7 @@ async function applyCountChange(groupId: Types.ObjectId, categoryId: Types.Objec
     // Conditional, so a stale request can't clear a different category that was switched in meanwhile.
     await Group.updateOne({ _id: groupId, notCountedCategoryId: categoryId }, { notCountedCategoryId: null });
   }
+  forgetGroupSettings();
 }
 
 /** Only the stored fields — the two switch fields are instructions, not category data. */
@@ -176,6 +178,7 @@ export async function deleteCategory(req: Request, res: Response): Promise<void>
   await category.deleteOne();
   // R42 (design §21.3): deleting the not-counted category (possible only when it has no expenses) clears the mark.
   await Group.updateOne({ _id: category.groupId, notCountedCategoryId: category._id }, { notCountedCategoryId: null });
+  forgetGroupSettings();
   await Budget.deleteOne({ groupId: category.groupId, categoryId: category._id }); // its budget is meaningless now
   // Upcoming items don't block the delete (they are plans, not records) — they move to "Other" (R14) or the chosen one.
   const other = target ?? (await Category.findOne({ groupId: category.groupId, isSystem: true }));

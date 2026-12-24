@@ -10,6 +10,7 @@ import { addMonths, currentMonth } from '../services/date-utils';
 import { round2 } from '../services/money';
 import { isPlanMonth, isSalaryExpected, monthLabel, monthPlan, planStartOf, toEntryView } from '../services/plan';
 import type { PlanQuery, RegularEntryBody, SalaryBody, SalaryStatusQuery } from '../validators/plan.schema';
+import { activeIn } from '../services/members';
 
 /* Monthly plan — design §12.4. Every member may read and write (R17 AC2, R18 AC5); all queries group-scoped. */
 
@@ -53,7 +54,7 @@ export async function setSalary(req: Request, res: Response): Promise<void> {
 
   const [member, existing] = isValidObjectId(userId)
     ? await Promise.all([
-        User.exists({ _id: userId, groupId, status: 'active' }),
+        User.exists({ _id: userId, ...activeIn(groupId) }),
         Salary.exists({ groupId, month, userId }),
       ])
     : [null, null];
@@ -97,9 +98,9 @@ export async function updateRegularEntry(req: Request, res: Response): Promise<v
   await entry.save();
 
   const [item, payer] = await Promise.all([
-    RegularItem.findById(entry.itemId, { every: 1 }).lean(),
+    RegularItem.findById(entry.itemId, { every: 1, dueDay: 1 }).lean(),
     entry.paidBy ? User.findById(entry.paidBy, { name: 1 }).lean() : null,
   ]);
   const payerName = new Map(payer ? [[payer._id.toString(), payer.name]] : []);
-  res.json(toEntryView(entry, item?.every ?? 1, payerName));
+  res.json(toEntryView(entry, item, payerName));
 }

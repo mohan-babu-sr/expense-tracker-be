@@ -1,13 +1,14 @@
 import type { Types } from 'mongoose';
 import { HttpError } from '../middleware/error-handler';
 import { Expense } from '../models/expense.model';
-import { Group } from '../models/group.model';
 import { RegularEntry } from '../models/regular-entry.model';
 import { RegularItem, type IRegularItem } from '../models/regular-item.model';
 import { Salary } from '../models/salary.model';
 import { User } from '../models/user.model';
-import { countedOnly, excludedCategoryOf } from './counted';
-import { MONTH_NAMES, addMonths, currentMonth, monthRange, toIsoDate, todayIso } from './date-utils';
+import { countedIn, excludedCategoryOf } from './counted';
+import { MONTH_NAMES, addMonths, currentMonth, dayOfMonth, monthRange, toIsoDate, todayIso } from './date-utils';
+import { groupSettingsOf } from './group-settings';
+import { activeIn } from './members';
 import { round2 } from './money';
 
 /*
@@ -53,8 +54,7 @@ export function nextDueMonth(item: DueFields, from: string): string | null {
 
 /** The group's plan start month, or null when the plan hasn't started (not migrated yet). */
 export async function planStartOf(groupId: Types.ObjectId): Promise<string | null> {
-  const group = await Group.findById(groupId, { planStartMonth: 1 }).lean();
-  return group?.planStartMonth ?? null;
+  return (await groupSettingsOf(groupId))?.planStartMonth ?? null;
 }
 
 /** `YYYY-MM` strings compare correctly as plain strings ('2026-09' < '2026-11'). */
@@ -104,7 +104,7 @@ export function joinMonthOf(user: { joinedAt?: Date | null; createdAt?: Date; sa
  */
 export async function isSalaryExpected(groupId: Types.ObjectId, userId: string, month: string): Promise<boolean> {
   const user = await User.findOne(
-    { _id: userId, groupId, status: 'active' },
+    { _id: userId, ...activeIn(groupId) },
     { joinedAt: 1, createdAt: 1, salaryFrom: 1 },
   ).lean<{ joinedAt?: Date | null; createdAt?: Date; salaryFrom?: Date | null }>();
   return !!user && joinMonthOf(user) <= month;
@@ -118,7 +118,7 @@ export async function salarySection(
 ): Promise<SalarySection> {
   const [start, members, salaries] = await Promise.all([
     planStartMonth === undefined ? planStartOf(groupId) : planStartMonth,
-    User.find({ groupId, status: 'active' }, { name: 1, joinedAt: 1, createdAt: 1, salaryFrom: 1 }).sort({ name: 1 }).lean(),
+    User.find({ ...activeIn(groupId) }, { name: 1, joinedAt: 1, createdAt: 1, salaryFrom: 1 }).sort({ name: 1 }).lean(),
     Salary.find({ groupId, month }).lean(),
   ]);
 
@@ -201,6 +201,8 @@ export interface RegularEntryView {
   name: string;
   amount: number;
   every: number;
+  /** v18.5 (R92 AC6): `YYYY-MM-DD`; null = the item has no due day. */
+  dueDate: string | null;
   paidAt: string | null;
   paidBy: NamedUser | null;
 }
@@ -208,6 +210,43 @@ export interface RegularEntryView {
 type EntrySource = Pick<IRegularItem, 'name' | 'amount' | 'startMonth' | 'endMonth' | 'every' | 'entriesFrom'> & {
   _id: Types.ObjectId;
 };
+
+/** What `ensureEntriesRange` below would create for `from..to`; reads only. */
+async function missingEntries(
+  groupId: Types.ObjectId,
+  start: string | null,
+  from: string,
+  to: string,
+  items?: EntrySource[],
+): Promise<{ item: EntrySource; month: string }[]> {
+  if (start === null) return [];
+  const lo = from < start ? start : from;
+  const now = currentMonth();
+  const hi = to > now ? now : to;
+  if (lo > hi) return [];
+  const [sources, saved] = await Promise.all([
+    items ?? RegularItem.find({ groupId, deletedAt: null }).lean(),
+    RegularEntry.find({ groupId, month: { $gte: lo, $lte: hi } }, { _id: 0, itemId: 1, month: 1 }).lean(),
+  ]);
+  const have = new Set(saved.map((e) => `${e.itemId.toString()} ${e.month}`));
+  const missing = [];
+  for (let month = lo; month <= hi; month = addMonths(month, 1)) {
+    for (const item of sources) {
+      if (!isDue(item, month) || (item.entriesFrom && month < item.entriesFrom) || have.has(`${item._id.toString()} ${month}`)) continue;
+      missing.push({ item, month });
+    }
+  }
+  return missing;
+}
+
+/** Regular payments of `month` not marked paid, whether or not someone has opened the plan yet (v18.6, R93 AC2). */
+export async function unpaidRegularCount(groupId: Types.ObjectId, month: string, start: string | null): Promise<number> {
+  const [unpaid, missing] = await Promise.all([
+    RegularEntry.countDocuments({ groupId, month, paidAt: null }),
+    missingEntries(groupId, start, month, month),
+  ]);
+  return unpaid + missing.length;
+}
 
 /**
  * Creates the missing entries of every plan month `from..to` (capped at the current month — future months are
@@ -224,27 +263,13 @@ export async function ensureEntriesRange(
   to: string,
   items?: EntrySource[],
 ): Promise<void> {
-  if (start === null) return;
-  const lo = from < start ? start : from;
-  const now = currentMonth();
-  const hi = to > now ? now : to;
-  if (lo > hi) return;
-  const sources = items ?? (await RegularItem.find({ groupId, deletedAt: null }).lean());
-  const saved = await RegularEntry.find({ groupId, month: { $gte: lo, $lte: hi } }, { _id: 0, itemId: 1, month: 1 }).lean();
-  const have = new Set(saved.map((e) => `${e.itemId.toString()} ${e.month}`));
-  const ops = [];
-  for (let m = lo; m <= hi; m = addMonths(m, 1)) {
-    for (const i of sources) {
-      if (!isDue(i, m) || (i.entriesFrom && m < i.entriesFrom) || have.has(`${i._id.toString()} ${m}`)) continue;
-      ops.push({
-        updateOne: {
-          filter: { groupId, itemId: i._id, month: m },
-          update: { $setOnInsert: { name: i.name, amount: i.amount, paidAt: null, paidBy: null } },
-          upsert: true,
-        },
-      });
-    }
-  }
+  const ops = (await missingEntries(groupId, start, from, to, items)).map(({ item, month }) => ({
+    updateOne: {
+      filter: { groupId, itemId: item._id, month },
+      update: { $setOnInsert: { name: item.name, amount: item.amount, paidAt: null, paidBy: null } },
+      upsert: true,
+    },
+  }));
   if (!ops.length) return;
   try {
     await RegularEntry.bulkWrite(ops, { ordered: false });
@@ -268,7 +293,7 @@ export async function regularSection(
 ): Promise<RegularEntryView[]> {
   if (!isPlanMonth(start, month)) return [];
   const items = await RegularItem.find({ groupId }).lean(); // incl. deleted: past entries may point to them
-  const everyOf = new Map(items.map((i) => [i._id.toString(), i.every]));
+  const itemOf = new Map(items.map((i) => [i._id.toString(), i]));
 
   if (month > currentMonth()) {
     return items
@@ -280,6 +305,7 @@ export async function regularSection(
         name: i.name,
         amount: i.amount,
         every: i.every,
+        dueDate: dueDateOf(i, month),
         paidAt: null,
         paidBy: null,
       }))
@@ -292,12 +318,16 @@ export async function regularSection(
   const payers = await User.find({ _id: { $in: payerIds } }, { name: 1 }).lean();
   const payerName = new Map(payers.map((u) => [u._id.toString(), u.name]));
 
-  return entries.map((e) => toEntryView(e, everyOf.get(e.itemId.toString()) ?? 1, payerName));
+  return entries.map((e) => toEntryView(e, itemOf.get(e.itemId.toString()), payerName));
 }
+
+/** When an item is due in a month, or null without a due day. */
+const dueDateOf = (item: Pick<IRegularItem, 'dueDay'> | null | undefined, month: string): string | null =>
+  item?.dueDay ? toIsoDate(dayOfMonth(month, item.dueDay)) : null;
 
 export function toEntryView(
   e: { _id: Types.ObjectId; itemId: Types.ObjectId; month: string; name: string; amount: number; paidAt: Date | null; paidBy: Types.ObjectId | null },
-  every: number,
+  item: Pick<IRegularItem, 'every' | 'dueDay'> | null | undefined,
   payerName: Map<string, string>,
 ): RegularEntryView {
   const by = e.paidBy?.toString();
@@ -307,7 +337,8 @@ export function toEntryView(
     month: e.month,
     name: e.name,
     amount: e.amount,
-    every,
+    every: item?.every ?? 1,
+    dueDate: dueDateOf(item, e.month),
     paidAt: e.paidAt ? e.paidAt.toISOString() : null,
     paidBy: by ? { id: by, name: payerName.get(by) ?? 'Former member' } : null,
   };
@@ -361,12 +392,7 @@ export async function spentByMonth(groupId: Types.ObjectId, from: string, to: st
   const excluded = await excludedCategoryOf(groupId);
   const rows = await Expense.aggregate<{ _id: string; spent: number }>([
     {
-      $match: {
-        groupId,
-        deletedAt: null,
-        date: { $gte: monthRange(from).start, $lt: monthRange(to).end },
-        ...countedOnly(excluded),
-      },
+      $match: countedIn(groupId, monthRange(from).start, monthRange(to).end, excluded),
     },
     { $group: { _id: { $dateToString: { format: '%Y-%m', date: '$date' } }, spent: { $sum: '$amount' } } },
   ]);
@@ -374,7 +400,7 @@ export async function spentByMonth(groupId: Types.ObjectId, from: string, to: st
 }
 
 export async function limitsTotalOf(groupId: Types.ObjectId): Promise<number> {
-  const users = await User.find({ groupId, status: 'active' }, { monthlyLimit: 1 }).lean();
+  const users = await User.find({ ...activeIn(groupId) }, { monthlyLimit: 1 }).lean();
   return round2(users.reduce((sum, u) => sum + (u.monthlyLimit ?? 0), 0));
 }
 

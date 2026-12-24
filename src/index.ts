@@ -26,11 +26,11 @@ async function syncIndexes(): Promise<void> {
 process.on('unhandledRejection', (reason) => void alert('Server crash', reason, 'background task'));
 process.on('uncaughtExceptionMonitor', (err) => void alert('Server crash', err, 'uncaught exception'));
 
-// Start-up order (design §3, §8): env → connect DB → sync indexes → seed admin → listen.
+// Start-up order (design §3, §8): env → connect DB → seed admin → listen → sync indexes (v18.7, R94 AC6: the first
+// answer doesn't wait for them; a failure alerts the owner, the server keeps running and the next start tries again).
 // (Default categories are now seeded per group when a group is created — R13 AC10.)
 async function main(): Promise<void> {
   await connectDb(env.MONGODB_URI, env.MONGODB_DB_NAME, env.NODE_ENV === 'production');
-  await syncIndexes();
   await seedAdmin(env.ADMIN_INITIAL_PASSWORD);
   if (env.BACKUP_KEY && !env.BACKUP_ENCRYPTION_KEY) {
     console.warn('⚠️  BACKUP_KEY is set but BACKUP_ENCRYPTION_KEY is not — full backups answer 503 (design §38.7)');
@@ -52,6 +52,7 @@ async function main(): Promise<void> {
       process.exit(1);
     }
     console.log(`API listening on http://localhost:${env.PORT}/api`);
+    syncIndexes().catch((e) => void alert('Database indexes not updated', e, 'start-up'));
   });
 }
 

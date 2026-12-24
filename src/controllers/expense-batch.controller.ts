@@ -11,6 +11,7 @@ import { type DuplicateMatchInfo, findDuplicate } from '../services/duplicates';
 import { round2 } from '../services/money';
 import { isSalaryMissing } from '../services/plan';
 import { type ExpenseBatchBody, type ExpenseBody, newExpenseBodySchema } from '../validators/expense.schema';
+import { activeIn } from '../services/members';
 
 interface RowError {
   index: number;
@@ -95,7 +96,7 @@ export async function createExpenseBatch(req: Request, res: Response): Promise<v
   const userIds = [...new Set(parsed.map((p) => p.row.userId ?? me))];
   const [categories, users] = await Promise.all([
     Category.find({ _id: { $in: categoryIds }, groupId }, { _id: 1 }).lean(),
-    User.find({ _id: { $in: userIds }, groupId, status: 'active' }, { _id: 1, name: 1 }).lean<{ _id: Types.ObjectId; name: string }[]>(),
+    User.find({ _id: { $in: userIds }, ...activeIn(groupId) }, { _id: 1, name: 1 }).lean<{ _id: Types.ObjectId; name: string }[]>(),
   ]);
   const knownCategory = new Set(categories.map((c) => String(c._id)));
   const memberName = new Map(users.map((u) => [String(u._id), u.name]));

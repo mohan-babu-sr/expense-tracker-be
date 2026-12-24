@@ -20,6 +20,7 @@ import { Withdrawal } from '../models/withdrawal.model';
 import { EARLIEST_JOINED, ensureOwner } from './owner';
 import { groupNameOf, tellJoinAnswer } from './join-answer';
 import { removeSubscriptionsOf } from './push';
+import { activeIn } from './members';
 
 /*
  * v17.5 — Your account (R80 AC1, AC3; design §40.1–§40.2). ONE rule for what deleting an account does, used by the
@@ -52,7 +53,7 @@ async function planFor(user: UserDoc): Promise<PlanDetail> {
   if (!groupId) return { lastMember: false, groupName: '', nextOwner: null, pendingCount: 0, nextOwnerDoc: null };
   const [group, others] = await Promise.all([
     Group.findById(groupId, 'name'),
-    User.find({ groupId, status: 'active', _id: { $ne: user._id } }).sort(EARLIEST_JOINED),
+    User.find({ ...activeIn(groupId), _id: { $ne: user._id } }).sort(EARLIEST_JOINED),
   ]);
   const lastMember = others.length === 0;
   // The one owner rule (services/owner.ts, R81 AC6): an owner hands over to the earliest-joined active member —
@@ -111,7 +112,7 @@ export async function deleteGroupData(groupId: Types.ObjectId): Promise<void> {
  * each still saw the other one; whoever finishes last closes the group. Safe to run twice.
  */
 async function closeIfEmpty(groupId: Types.ObjectId): Promise<void> {
-  if (!(await User.exists({ groupId, status: 'active' }))) await deleteGroupData(groupId);
+  if (!(await User.exists({ ...activeIn(groupId) }))) await deleteGroupData(groupId);
 }
 
 /**

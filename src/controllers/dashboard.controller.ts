@@ -3,8 +3,8 @@ import { groupIdOf } from '../middleware/auth';
 import { Category } from '../models/category.model';
 import { EXPENSE_POPULATE, Expense } from '../models/expense.model';
 import { getBudgetStatuses } from '../services/budget-status';
-import { getComingUp } from '../services/coming-up';
-import { countedOnly, excludedCategoryOf, notCountedOnly } from '../services/counted';
+import { getComingUp, openIn } from '../services/coming-up';
+import { countedIn, countedOnly, excludedCategoryOf, notCountedOnly } from '../services/counted';
 import { Upcoming } from '../models/upcoming.model';
 import { salarySection } from '../services/plan';
 import { addDays, addMonths, currentMonth, daysInMonth, monthRange, todayIso } from '../services/date-utils';
@@ -97,7 +97,7 @@ export async function getDashboard(req: Request, res: Response): Promise<void> {
 
   const [[facets], recent, budgets, comingUp, salaries, [notCounted], [due]] = await Promise.all([
     Expense.aggregate<FacetResult>([
-      { $match: { groupId, deletedAt: null, date: { $gte: windowStart, $lt: monthEnd }, ...countedOnly(excluded) } },
+      { $match: countedIn(groupId, windowStart, monthEnd, excluded) },
       {
         $facet: {
           byMonth: [
@@ -153,7 +153,7 @@ export async function getDashboard(req: Request, res: Response): Promise<void> {
     // R43 AC2 (design §21.6): the family's open Upcoming items due by the end of the CURRENT month, overdue included.
     isCurrentMonth
       ? Upcoming.aggregate<{ amount: number }>([
-          { $match: { groupId, doneAt: null, deletedAt: null, dueDate: { $lt: monthEnd }, ...countedOnly(excluded) } }, // R89 AC10
+          { $match: { ...openIn(groupId), dueDate: { $lt: monthEnd }, ...countedOnly(excluded) } }, // R89 AC10
           { $group: { _id: null, amount: { $sum: '$amount' } } },
         ])
       : Promise.resolve([]),

@@ -4,11 +4,11 @@ import { Expense } from '../models/expense.model';
 import { PushLog } from '../models/push-log.model';
 import { forEachGroupWithDevices, mapLimit, SEND_AT_ONCE } from './batch';
 import { getBudgetStatuses } from './budget-status';
-import { countedOnly, excludedCategoryOf, notCountedOnly } from './counted';
+import { countedIn, excludedCategoryOf, notCountedOnly } from './counted';
 import { MONTH_NAMES, addMonths, monthRange, todayIso } from './date-utils';
 import { isPlanMonth, monthPlan, planStartOf, round2, spentByMonth } from './plan';
 import { sendOnce, type PushMessage } from './push';
-import { rupees } from './upcoming-reminders';
+import { rupees } from './due-reminders';
 
 /** The recap is shown / sent from the 1st to this day of the next month (R32 AC2–AC3). */
 export const RECAP_LAST_DAY = 7;
@@ -36,11 +36,10 @@ export async function monthRecap(groupId: Types.ObjectId, month: string): Promis
   const prev = addMonths(month, -1);
   const { start, end } = monthRange(month);
   const excluded = await excludedCategoryOf(groupId); // R42 AC4: totals and top category leave it out
-  const inMonth = { groupId, deletedAt: null, date: { $gte: start, $lt: end } };
   const [spentMap, [top], budgets, planStart, [notCounted]] = await Promise.all([
     spentByMonth(groupId, prev, month),
     Expense.aggregate<{ _id: Types.ObjectId; amount: number }>([
-      { $match: { ...inMonth, ...countedOnly(excluded) } },
+      { $match: countedIn(groupId, start, end, excluded) },
       { $group: { _id: '$categoryId', amount: { $sum: '$amount' } } },
       { $sort: { amount: -1, _id: 1 } },
       { $limit: 1 },
@@ -48,7 +47,7 @@ export async function monthRecap(groupId: Types.ObjectId, month: string): Promis
     getBudgetStatuses(groupId, month),
     planStartOf(groupId),
     Expense.aggregate<{ amount: number }>([
-      { $match: { ...inMonth, ...notCountedOnly(excluded) } },
+      { $match: { groupId, deletedAt: null, date: { $gte: start, $lt: end }, ...notCountedOnly(excluded) } },
       { $group: { _id: null, amount: { $sum: '$amount' } } },
     ]),
   ]);

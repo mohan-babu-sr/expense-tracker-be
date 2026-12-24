@@ -14,13 +14,14 @@ import {
   registerOptionsSchema,
   registerVerifySchema,
 } from '../validators/webauthn.schema';
-import { ipKeyGenerator, rateLimit } from 'express-rate-limit';
+import { ipKeyGenerator } from 'express-rate-limit';
+import { makeLimiter } from '../middleware/rate-limit';
 
 /**
  * Passkey sign-in limit (v13.3, SEC-AUTH-002): 20 FAILED requests per 15 min per IP + passkey id (options requests
  * have none). Not one shared per-IP bucket — behind the Vercel rewrite that would let one person block everyone.
  */
-const passkeySignInLimiter = rateLimit({
+const passkeySignInLimiter = makeLimiter({
   windowMs: 15 * 60 * 1000,
   limit: 20,
   keyGenerator: (req) => {
@@ -28,9 +29,7 @@ const passkeySignInLimiter = rateLimit({
     return `${ipKeyGenerator(req.ip ?? '')}|${typeof id === 'string' ? id.slice(0, 200) : 'options'}`;
   },
   skipSuccessfulRequests: true,
-  standardHeaders: 'draft-8',
-  legacyHeaders: false,
-  message: { message: 'Too many attempts. Please wait 15 minutes and try again.' },
+  message: 'Too many attempts. Please wait 15 minutes and try again.',
 });
 
 /**

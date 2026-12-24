@@ -2,6 +2,7 @@ import type { Types } from 'mongoose';
 import { Group } from '../models/group.model';
 import { User, type UserDoc } from '../models/user.model';
 import { sendToUser } from './push';
+import { activeIn } from './members';
 
 /*
  * v17.6 — One owner rule (R81 AC6, design §41.2). A group with active members always has an owner: when it has
@@ -42,7 +43,7 @@ function bodyFor(why: OwnerWhy, by: string | null, groupName: string): string {
 
 /** The active member who would take over (joined earliest), leaving out `exceptUserId` — for the sheets' previews. */
 export async function nextOwnerOf(groupId: Types.ObjectId, exceptUserId?: Types.ObjectId): Promise<UserDoc | null> {
-  return User.findOne({ groupId, status: 'active', ...(exceptUserId && { _id: { $ne: exceptUserId } }) }).sort(EARLIEST_JOINED);
+  return User.findOne({ ...activeIn(groupId), ...(exceptUserId && { _id: { $ne: exceptUserId } }) }).sort(EARLIEST_JOINED);
 }
 
 /** "You're now the owner of <group>" on every device of the new owner. Fire and forget: a failure is only logged. */
@@ -62,7 +63,7 @@ function tellNewOwner(userId: Types.ObjectId, groupId: Types.ObjectId, groupName
  */
 export async function ensureOwner(groupId: Types.ObjectId | null, why: OwnerWhy, by: string | null = null): Promise<UserDoc | null> {
   if (!groupId) return null;
-  if (await User.exists({ groupId, status: 'active', role: 'owner' })) return null;
+  if (await User.exists({ ...activeIn(groupId), role: 'owner' })) return null;
   const next = await nextOwnerOf(groupId);
   if (!next) return null; // nobody active left (the group is deleted elsewhere, or waits for an approve)
   next.role = 'owner';

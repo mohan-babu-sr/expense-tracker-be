@@ -1,5 +1,6 @@
 import { Schema, Types, model } from 'mongoose';
 import { toJsonOptions } from './to-json';
+import { DEFAULT_REMIND_DAYS, REMIND_DAYS, type RemindDays } from './upcoming.model';
 
 /** "Repeats every N months" choices (R18 AC1). */
 export const REGULAR_EVERY = [1, 3, 4, 6, 12] as const;
@@ -21,6 +22,10 @@ export interface IRegularItem {
   /** `YYYY-MM` or null — last month it can be due (e.g. a policy that matures). */
   endMonth: string | null;
   note?: string;
+  /** v18.5 (R92 AC1): the day of the month it is due, 1–31 (shorter months: their last day). null / missing = no day, no reminder. */
+  dueDay?: number | null;
+  /** R92 AC1: days before the due day, for the whole group; 0 = Off. */
+  remindDays?: RemindDays;
   /**
    * `YYYY-MM` — no entries are ever created before this month (R18 AC5 v13.3): set to the current month when the
    * item is created or its schedule changes, so closed months keep what they had. null = items from before v13.3.
@@ -39,6 +44,8 @@ const regularItemSchema = new Schema<IRegularItem>(
     startMonth: { type: String, required: true, match: MONTH },
     endMonth: { type: String, default: null, match: MONTH },
     note: { type: String, trim: true, maxlength: 200 },
+    dueDay: { type: Number, min: 1, max: 31, default: null },
+    remindDays: { type: Number, enum: REMIND_DAYS, default: DEFAULT_REMIND_DAYS },
     entriesFrom: { type: String, default: null, match: MONTH },
     deletedAt: { type: Date, default: null },
   },

@@ -1,7 +1,7 @@
 import { HydratedDocument, Schema, Types, model } from 'mongoose';
 
 /** v17.9 (R84 AC1, design §44.1): the kinds of phone notification the app sends — one per sender. */
-export const NOTIFICATION_KINDS = ['upcoming', 'budget', 'limit', 'recap', 'join', 'owner'] as const;
+export const NOTIFICATION_KINDS = ['upcoming', 'regular', 'budget', 'limit', 'recap', 'join', 'owner'] as const;
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
 
 /** Kept 90 days, then the TTL index deletes them (R84 AC1). */

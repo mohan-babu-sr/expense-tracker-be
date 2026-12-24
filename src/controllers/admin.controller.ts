@@ -28,6 +28,7 @@ import type {
   ResetPinBody,
   UpdateUserBody,
 } from '../validators/admin.schema';
+import { activeIn } from '../services/members';
 
 /*
  * Admin panel API — R13 AC5–AC6, design §8.3. Accounts and groups only: nothing here reads expenses,
@@ -145,7 +146,7 @@ export async function adminCreateGroup(req: Request, res: Response): Promise<voi
 export async function adminDeleteGroup(req: Request, res: Response): Promise<void> {
   const group = await Group.findById(req.params.id as string, '_id');
   if (!group) throw new HttpError(404, 'Group not found');
-  if (await User.exists({ groupId: group._id, status: 'active' })) throw new HttpError(409, 'This group still has members');
+  if (await User.exists({ ...activeIn(group._id) })) throw new HttpError(409, 'This group still has members');
   await deleteGroupData(group._id);
   res.status(204).end();
 }

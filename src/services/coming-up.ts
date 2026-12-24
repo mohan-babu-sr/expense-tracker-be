@@ -3,12 +3,12 @@ import { Upcoming } from '../models/upcoming.model';
 import { addDays, parseIsoDate, todayIso } from './date-utils';
 import { round2 } from './money';
 
+/** Filter for a group's open Upcoming payments: not done, not deleted (v18.6, R93 AC4). */
+export const openIn = (groupId: Types.ObjectId) => ({ groupId, doneAt: null, deletedAt: null });
 
-/** Open (not done, not deleted) items of a group due on or before today + 30 days — overdue included. */
-export const dueSoonFilter = (groupId: Types.ObjectId) => ({
-  groupId,
-  doneAt: null,
-  deletedAt: null,
+/** Open items due on or before today + 30 days — overdue included. */
+const dueSoonFilter = (groupId: Types.ObjectId) => ({
+  ...openIn(groupId),
   dueDate: { $lte: addDays(parseIsoDate(todayIso()), 30) },
 });
 

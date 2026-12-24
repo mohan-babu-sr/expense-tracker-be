@@ -10,6 +10,7 @@ import { getBudgetStatuses, memberSpent, toMemberBudget } from '../services/budg
 import { currentMonth } from '../services/date-utils';
 import { round2 } from '../services/money';
 import type { BudgetBody, BudgetQuery, MemberLimitBody } from '../validators/budget.schema';
+import { activeIn } from '../services/members';
 
 /* Every query is scoped to the caller's group (design §8.2). Writes are owner-only (requireOwner, R15 AC5). */
 
@@ -62,7 +63,7 @@ export async function setMemberLimit(req: Request, res: Response): Promise<void>
   const { month } = req.query as BudgetQuery;
   const { limit } = req.body as MemberLimitBody;
 
-  const user = isValidObjectId(userId) ? await User.findOne({ _id: userId, groupId, status: 'active' }) : null;
+  const user = isValidObjectId(userId) ? await User.findOne({ _id: userId, ...activeIn(groupId) }) : null;
   if (!user) throw new HttpError(404, 'Member not found');
 
   user.monthlyLimit = limit === null ? null : round2(limit);

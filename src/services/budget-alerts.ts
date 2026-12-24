@@ -5,7 +5,8 @@ import { User } from '../models/user.model';
 import { getBudgetStatuses, type BudgetLevel } from './budget-status';
 import { currentMonth } from './date-utils';
 import { sendOnce, type PushMessage } from './push';
-import { rupees } from './upcoming-reminders';
+import { rupees } from './due-reminders';
+import { activeIn } from './members';
 
 /**
  * Budget warnings — design §16.4 (R28 AC4). Checked right after an expense of the CURRENT month is saved, since
@@ -29,7 +30,7 @@ export async function checkBudgetAlerts(groupId: Types.ObjectId, month: string):
   if (month !== currentMonth()) return; // past months: nothing to warn about any more
 
   // Active members who want budget warnings (missing `notify` = defaults = on) and have a device.
-  const members = await User.find({ groupId, status: 'active', 'notify.budget': { $ne: false } }).select('_id');
+  const members = await User.find({ ...activeIn(groupId), 'notify.budget': { $ne: false } }).select('_id');
   const withDevices = await PushSubscription.distinct('userId', { userId: { $in: members.map((m) => m._id) } });
   if (!withDevices.length) return;
 

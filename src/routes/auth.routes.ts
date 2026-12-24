@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import type { Request } from 'express';
-import { ipKeyGenerator, rateLimit } from 'express-rate-limit';
+import { ipKeyGenerator } from 'express-rate-limit';
 import {
   adminLogin,
   changePin,
@@ -76,6 +76,7 @@ import { endpointBodySchema, notifySchema, subscribeSchema } from '../validators
 import { authenticationVerifySchema, emptySchema } from '../validators/webauthn.schema';
 import { pushLimiter } from './push.routes';
 import { recordRun } from '../services/job-runs';
+import { byMember, makeLimiter } from '../middleware/rate-limit';
 
 /**
  * The account a sign-in / register request is about: normalized mobile, the email (register/verify, R61), or the
@@ -107,14 +108,12 @@ function emailTargetOf(req: Request): string {
  * block everyone's sign-in. Keyed by account too, a person can only slow down the numbers they try, and those are
  * protected by the per-account lockout (growing lock, R13 AC3 v13.2), which is the real guard against guessing.
  */
-export const signInLimiter = rateLimit({
+export const signInLimiter = makeLimiter({
   windowMs: 15 * 60 * 1000,
   limit: 20,
   keyGenerator: (req) => `${ipKeyGenerator(req.ip ?? '')}|${accountOf(req)}`,
   skipSuccessfulRequests: true,
-  standardHeaders: 'draft-8',
-  legacyHeaders: false,
-  message: { message: 'Too many attempts. Please wait 15 minutes and try again.' },
+  message: 'Too many attempts. Please wait 15 minutes and try again.',
 });
 
 /**
@@ -123,13 +122,11 @@ export const signInLimiter = rateLimit({
  * address too for the same reason as `signInLimiter`: all browsers reach Render through a few Vercel IPs.
  * The per-address (5 a day) and daily (250) limits in services/email-code.ts + mailer.ts are the real caps.
  */
-export const emailLimiter = rateLimit({
+export const emailLimiter = makeLimiter({
   windowMs: 15 * 60 * 1000,
   limit: 10,
   keyGenerator: (req) => `${ipKeyGenerator(req.ip ?? '')}|${emailTargetOf(req)}`,
-  standardHeaders: 'draft-8',
-  legacyHeaders: false,
-  message: { message: 'Too many attempts. Please wait 15 minutes and try again.' },
+  message: 'Too many attempts. Please wait 15 minutes and try again.',
 });
 
 export const authRouter = Router();
@@ -155,26 +152,22 @@ authRouter.get('/me', requireAuth, asyncHandler(me));
  * Change group code (R80 AC4, design §40.2): 10 tries an hour per person. EVERY request counts (not only failures):
  * the answers tell which group codes exist, so this also limits guessing codes. Keyed by user id (signed in).
  */
-const joinRequestLimiter = rateLimit({
+const joinRequestLimiter = makeLimiter({
   windowMs: 60 * 60 * 1000,
   limit: 10,
-  keyGenerator: (req) => `join:${String(req.user!._id)}`,
-  standardHeaders: 'draft-8',
-  legacyHeaders: false,
-  message: { message: 'Too many tries. Please wait an hour and try again.' },
+  keyGenerator: byMember,
+  message: 'Too many tries. Please wait an hour and try again.',
 });
 
 /**
  * Export my data (v17.7 R82 AC3, design §42.3): 5 files an hour per person. Every request counts — each one builds the
  * whole group's workbook, and the PIN check behind it is also covered by the sign-in lockout.
  */
-const exportLimiter = rateLimit({
+const exportLimiter = makeLimiter({
   windowMs: 60 * 60 * 1000,
   limit: 5,
-  keyGenerator: (req) => `export:${String(req.user!._id)}`,
-  standardHeaders: 'draft-8',
-  legacyHeaders: false,
-  message: { message: 'Too many downloads. Try again in an hour.' },
+  keyGenerator: byMember,
+  message: 'Too many downloads. Try again in an hour.',
   // v17.8 (R83 AC8): a refused download is an Activity row too (the group only, reason `limit`).
   handler: (req, res, _next, options) => {
     void recordRun('export', 'refused', { groupId: req.groupId ?? null, details: { reason: 'limit' } });
@@ -186,14 +179,12 @@ const exportLimiter = rateLimit({
  * Send feedback (v17.7 R82 AC7, design §42.4): 5 a day per person. Only messages that were really sent count
  * (failed checks don't), so a typo never uses up the day.
  */
-const feedbackLimiter = rateLimit({
+const feedbackLimiter = makeLimiter({
   windowMs: 24 * 60 * 60 * 1000,
   limit: 5,
-  keyGenerator: (req) => `feedback:${String(req.user!._id)}`,
+  keyGenerator: byMember,
   skipFailedRequests: true,
-  standardHeaders: 'draft-8',
-  legacyHeaders: false,
-  message: { message: "You've sent 5 today. Try again tomorrow." },
+  message: "You've sent 5 today. Try again tomorrow.",
 });
 
 /** /api/me — the signed-in user's own account (R13 AC4). */

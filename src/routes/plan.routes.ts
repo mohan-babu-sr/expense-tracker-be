@@ -1,5 +1,4 @@
 import { Router } from 'express';
-import { rateLimit } from 'express-rate-limit';
 import { getNote, putNote } from '../controllers/note.controller';
 import { getPlan, getSalaryStatus, setSalary, updateRegularEntry } from '../controllers/plan.controller';
 import {
@@ -31,6 +30,7 @@ import {
   withdrawalBodySchema,
 } from '../validators/plan.schema';
 import { noteBodySchema, noteQuerySchema } from '../validators/note.schema';
+import { byMember, makeLimiter } from '../middleware/rate-limit';
 
 /** /api/plan — monthly plan (R17–R19, design §12.4). Every member, no owner guard (R17 AC2, R18 AC5). */
 export const planRouter = Router();
@@ -52,13 +52,11 @@ planRouter.get('/notes/:month', validate(noteQuerySchema, 'query'), asyncHandler
  * R44 AC1 v13.2 (design §22.2): 60 note saves a minute per member — autosave (1.5 s after typing stops) never gets
  * near it. Keyed by user, not IP: behind the Vercel rewrite every family shares Vercel's IPs.
  */
-const noteSaveLimiter = rateLimit({
+const noteSaveLimiter = makeLimiter({
   windowMs: 60_000,
   limit: 60,
-  keyGenerator: (req) => String(req.user!._id),
-  standardHeaders: 'draft-8',
-  legacyHeaders: false,
-  message: { message: 'Too many saves — wait a minute' },
+  keyGenerator: byMember,
+  message: 'Too many saves — wait a minute',
 });
 
 planRouter.put(

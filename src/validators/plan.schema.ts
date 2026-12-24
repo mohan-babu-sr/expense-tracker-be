@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { REMIND_DAYS } from '../models/upcoming.model';
 import { todayIso } from '../services/date-utils';
 import { EXTRA_INCOME_SOURCES } from '../models/extra-income.model';
 import { amountSchema, isoDateSchema, monthSchema, objectIdSchema, optionalTextSchema } from './common.schema';
@@ -45,6 +46,9 @@ export const regularItemBodySchema = z
     startMonth: monthSchema,
     endMonth: monthSchema.nullable().optional().transform((v) => v ?? null),
     note: optionalTextSchema(200, 'Note'),
+    // R92 AC1. Left out (an app from before v18.5) → the item keeps what it has.
+    dueDay: z.number({ error: 'Choose a day from 1 to 31' }).int().min(1, 'Choose a day from 1 to 31').max(31, 'Choose a day from 1 to 31').nullable().optional(),
+    remindDays: z.union(REMIND_DAYS.map((d) => z.literal(d)), { error: 'Remind must be 0, 1, 3 or 7 days' }).optional(),
   })
   .refine((b) => b.endMonth === null || b.endMonth >= b.startMonth, { message: MONTH_ORDER_MSG, path: ['endMonth'] });
 export type RegularItemBody = z.infer<typeof regularItemBodySchema>;

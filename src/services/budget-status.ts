@@ -2,9 +2,10 @@ import type { Types } from 'mongoose';
 import { Budget } from '../models/budget.model';
 import { Expense } from '../models/expense.model';
 import { User, type UserDoc, type UserRole } from '../models/user.model';
-import { countedOnly, excludedCategoryOf } from './counted';
+import { countedIn, excludedCategoryOf } from './counted';
 import { monthRange } from './date-utils';
 import { round2 } from './money';
+import { activeIn } from './members';
 
 export type BudgetLevel = 'ok' | 'warning' | 'danger';
 
@@ -66,7 +67,7 @@ export async function memberSpent(groupId: Types.ObjectId, userId: Types.ObjectI
   const { start, end } = monthRange(month);
   const excluded = await excludedCategoryOf(groupId); // R42 AC4: not-counted spending uses no one's limit
   const [row] = await Expense.aggregate<{ spent: number }>([
-    { $match: { groupId, userId, deletedAt: null, date: { $gte: start, $lt: end }, ...countedOnly(excluded) } },
+    { $match: { ...countedIn(groupId, start, end, excluded), userId } },
     { $group: { _id: null, spent: { $sum: '$amount' } } },
   ]);
   return row?.spent ?? 0;
@@ -81,12 +82,12 @@ export async function getBudgetStatuses(groupId: Types.ObjectId, month: string):
   const { start, end } = monthRange(month);
   // R42 AC4: the not-counted category is left out of category budgets, the overall total and member balances.
   const excluded = await excludedCategoryOf(groupId);
-  const inMonth = { $match: { groupId, deletedAt: null, date: { $gte: start, $lt: end }, ...countedOnly(excluded) } };
+  const inMonth = { $match: countedIn(groupId, start, end, excluded) };
 
   const [budgets, users, byCategory, byUser] = await Promise.all([
     // categoryId null = the retired stored overall budget (removed by migrate:v3) — ignored here.
     Budget.find({ groupId, categoryId: { $ne: null } }).populate('category'),
-    User.find({ groupId, status: 'active' }).sort({ name: 1 }),
+    User.find({ ...activeIn(groupId) }).sort({ name: 1 }),
     Expense.aggregate<{ _id: Types.ObjectId; spent: number }>([
       inMonth,
       { $group: { _id: '$categoryId', spent: { $sum: '$amount' } } },

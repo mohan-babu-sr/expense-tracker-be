@@ -1,5 +1,4 @@
 import { Router } from 'express';
-import { rateLimit } from 'express-rate-limit';
 import { createExpenseBatch, undoExpenseBatch } from '../controllers/expense-batch.controller';
 import { bulkExpenses } from '../controllers/expense-bulk.controller';
 import {
@@ -26,6 +25,7 @@ import {
   hintsQuerySchema,
   merchantQuerySchema,
 } from '../validators/expense.schema';
+import { byMember, makeLimiter } from '../middleware/rate-limit';
 
 export const expenseRouter = Router();
 expenseRouter.param('id', objectIdParam); // v13.4: malformed id → 404
@@ -37,25 +37,21 @@ expenseRouter.post('/', validate(newExpenseBodySchema), asyncHandler(createExpen
  * Add several (R55 AC6, design §25.8): 20 batches a minute per member — each can hold 100 rows. Keyed by user, not
  * IP (behind the Vercel rewrite every family shares Vercel's IPs).
  */
-const batchLimiter = rateLimit({
+const batchLimiter = makeLimiter({
   windowMs: 60_000,
   limit: 20,
-  keyGenerator: (req) => String(req.user!._id),
-  standardHeaders: 'draft-8',
-  legacyHeaders: false,
-  message: { message: 'Too many saves — wait a minute' },
+  keyGenerator: byMember,
+  message: 'Too many saves — wait a minute',
 });
 expenseRouter.post('/batch', batchLimiter, validate(expenseBatchSchema), asyncHandler(createExpenseBatch));
 expenseRouter.param('batchId', objectIdParam);
 expenseRouter.delete('/batch/:batchId', asyncHandler(undoExpenseBatch)); // before '/:id'
 // Select many (R58, design §25.11): change / delete / restore up to 100 of my expenses at once. Same per-member limit.
-const bulkLimiter = rateLimit({
+const bulkLimiter = makeLimiter({
   windowMs: 60_000,
   limit: 30,
-  keyGenerator: (req) => String(req.user!._id),
-  standardHeaders: 'draft-8',
-  legacyHeaders: false,
-  message: { message: 'Too many changes — wait a minute' },
+  keyGenerator: byMember,
+  message: 'Too many changes — wait a minute',
 });
 expenseRouter.post('/bulk', bulkLimiter, validate(expenseBulkSchema), asyncHandler(bulkExpenses));
 

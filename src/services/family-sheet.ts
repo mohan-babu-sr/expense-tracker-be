@@ -263,18 +263,18 @@ function savingsActivityTab(savings: Savings): SheetTab {
   };
 }
 
-type ItemRow = Pick<IRegularItem, 'name' | 'amount' | 'every' | 'startMonth' | 'endMonth' | 'note'>;
+type ItemRow = Pick<IRegularItem, 'name' | 'amount' | 'every' | 'startMonth' | 'endMonth' | 'note' | 'dueDay'>;
 
 function regularItemsTab(items: ItemRow[]): SheetTab {
   const now = currentMonth();
   return {
     name: 'Regular items',
-    headers: ['Name', 'Amount', 'Every (months)', 'Starts', 'Ends', 'Next due', 'Note'],
+    headers: ['Name', 'Amount', 'Every (months)', 'Starts', 'Ends', 'Next due', 'Due day', 'Note'],
     // 'month' columns: the script turns YYYY-MM into a real month and leaves anything else ("Ended", empty) as text.
-    types: ['text', 'money', 'number', 'month', 'month', 'month', 'text'],
+    types: ['text', 'money', 'number', 'month', 'month', 'month', 'number', 'text'],
     rows: items.map((i) => {
       const next = nextDueMonth(i, now);
-      return [i.name, i.amount, i.every, i.startMonth, i.endMonth, next ?? 'Ended', i.note ?? ''];
+      return [i.name, i.amount, i.every, i.startMonth, i.endMonth, next ?? 'Ended', i.dueDay ?? null, i.note ?? ''];
     }),
   };
 }
@@ -436,6 +436,7 @@ function myAccountTab(user: ExportFor['user'], passkeys: number, pushDevices: nu
 
 const KIND_LABELS: Record<NotificationKind, string> = {
   upcoming: 'Upcoming payment',
+  regular: 'Regular payment',
   budget: 'Budget',
   limit: 'Monthly limit',
   recap: 'Month recap',

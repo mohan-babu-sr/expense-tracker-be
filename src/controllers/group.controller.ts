@@ -8,6 +8,7 @@ import { maskMobile } from '../services/mask';
 import { approveRequest, leaveGroup, rejectRequest } from '../services/account';
 import { handOver } from '../services/owner';
 import type { GroupCodeBody, GroupNameBody, GroupSettingsBody } from '../validators/group.schema';
+import { forgetGroupSettings } from '../services/group-settings';
 
 /**
  * The caller's group with its members and pending join requests (R13 AC7, design §8.3). Members are what the expense
@@ -139,5 +140,6 @@ export async function updateGroupSettings(req: Request, res: Response): Promise<
   const { excludeNotCounted } = req.body as GroupSettingsBody;
   const group = await Group.findByIdAndUpdate(groupIdOf(req), { $set: { excludeNotCounted } }, { new: true });
   if (!group) throw new HttpError(404, 'Group not found');
+  forgetGroupSettings();
   res.json(notCountedFieldsOf(group));
 }
