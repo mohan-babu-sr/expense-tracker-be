@@ -12,7 +12,7 @@ import { countedIn, countedOnly, excludedCategoryOf } from './counted';
 import { openIn } from './coming-up';
 import { MONTH_NAMES, addDays, addMonths, daysInMonth, monthRange, parseIsoDate, todayIso } from './date-utils';
 import { round2 } from './money';
-import { isPlanMonth, limitsTotalOf, planStartOf, unpaidRegularCount } from './plan';
+import { isPlanMonth, limitsTotalOf, planStartOf, regularDueDays } from './plan';
 import { activeIn } from './members';
 
 /*
@@ -31,7 +31,7 @@ export const USUAL_CHANGE_SHARE = 0.25;
 export const USUAL_CHANGE_MIN = 500;
 /** How many full months back make "usual". */
 export const USUAL_MONTHS = 3;
-/** Regular payments are nagged about from this day of the month. */
+/** Regular payments without a due day are mentioned from this day of the month; the others from the day after theirs (R105 AC7). */
 export const REGULAR_FROM_DAY = 20;
 /** No-spend days are mentioned from this many. */
 export const NO_SPEND_MIN = 3;
@@ -69,8 +69,10 @@ export interface InsightFacts {
   categories: { id: string; name: string; soFar: number; usualMonth: number }[];
   /** True when at least one of the USUAL_MONTHS full months had any spending (R49 AC3). */
   hasHistory: boolean;
-  /** Regular entries of this month not ticked as paid; null outside the plan. */
+  /** Regular payments of this month whose day has passed and that are not ticked; null outside the plan. */
   regularUnpaid: number | null;
+  /** The latest such day, ticked or not: closing the line hides it until the next one's day has passed. */
+  regularSince: number;
   /** Finished days of this month (before today, from the first expense ever) with no counted spending. */
   noSpendDays: number;
   biggest: { amount: number; merchant: string | null; category: string } | null;
@@ -136,10 +138,10 @@ export function pickInsights(f: InsightFacts): Insight[] {
     }
   }
 
-  // 3. Regular payments not ticked — from the 20th, plan months only.
-  if (f.regularUnpaid !== null && f.regularUnpaid > 0 && f.day >= REGULAR_FROM_DAY) {
+  // 3. Regular payments not ticked — plan months only.
+  if (f.regularUnpaid) {
     out.push({
-      kind: 'regular', key: `regular-${m}`, severity: 'warning',
+      kind: 'regular', key: `regular-${f.regularSince}-${m}`, severity: 'warning',
       text: `${plural(f.regularUnpaid, 'regular payment', 'regular payments')} not marked paid yet`,
       link: { path: '/plan', query: { tab: 'regular' } }, // the list to tick (R69 AC3; v18.2 R89 AC10)
     });
@@ -174,7 +176,7 @@ export async function getInsights(groupId: Types.ObjectId, month: string): Promi
   const [excluded, planStart] = await Promise.all([excludedCategoryOf(groupId), planStartOf(groupId)]);
 
   type ByCatMonth = { _id: { c: Types.ObjectId; m: string }; amount: number };
-  const [first, categories, bills, byCatMonth, days, [biggest], regularUnpaid] = await Promise.all([
+  const [first, categories, bills, byCatMonth, days, [biggest], regular] = await Promise.all([
     Expense.findOne({ groupId, deletedAt: null, ...countedOnly(excluded) }, 'date').sort({ date: 1 }).lean(),
     Category.find({ groupId }, 'name').lean(),
     Upcoming.find({ ...openIn(groupId), dueDate: { $lte: addDays(todayDate, BILL_DUE_DAYS) } })
@@ -196,8 +198,10 @@ export async function getInsights(groupId: Types.ObjectId, month: string): Promi
       .limit(1)
       .populate('category', 'name')
       .lean<{ amount: number; merchant?: string; category?: { name: string } }[]>(),
-    isPlanMonth(planStart, month) && day >= REGULAR_FROM_DAY ? unpaidRegularCount(groupId, month, planStart) : null,
+    isPlanMonth(planStart, month) ? regularDueDays(groupId, month, planStart) : null,
   ]);
+  // R105 AC7: from the day after the due day.
+  const passed = regular?.map((r) => ({ paid: r.paid, since: r.day === null ? REGULAR_FROM_DAY : r.day + 1 })).filter((r) => r.since <= day);
   // No-spend days are counted from the group's first counted expense (a new family hasn't "not spent" before it).
   const countFrom = first && first.date > start ? first.date : start;
 
@@ -233,7 +237,8 @@ export async function getInsights(groupId: Types.ObjectId, month: string): Promi
       usualMonth: monthsWithData ? v.earlier / monthsWithData : 0,
     })),
     hasHistory: monthsWithData > 0,
-    regularUnpaid,
+    regularUnpaid: passed ? passed.filter((r) => !r.paid).length : null,
+    regularSince: Math.max(0, ...(passed ?? []).map((r) => r.since)),
     noSpendDays: first ? Math.max(0, Math.round((todayDate.getTime() - countFrom.getTime()) / 86_400_000) - days.length) : 0,
     biggest: biggest
       ? { amount: round2(biggest.amount), merchant: biggest.merchant?.trim() || null, category: biggest.category?.name ?? 'Other' }

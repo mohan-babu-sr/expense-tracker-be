@@ -1,5 +1,6 @@
 import type { Response } from 'express';
 import type { Types } from 'mongoose';
+import { PushLog } from '../models/push-log.model';
 import { PushSubscription } from '../models/push-subscription.model';
 import { User } from '../models/user.model';
 import { getBudgetStatuses, type BudgetLevel } from './budget-status';
@@ -12,7 +13,7 @@ import { activeIn } from './members';
  * Budget warnings — design §16.4 (R28 AC4). Checked right after an expense of the CURRENT month is saved, since
  * that's the moment a budget crosses 80% or 100%. Uses the same statuses as the Budgets page (R8 AC3, §10.2).
  * Each (user, month, budget, level) is sent once through the push log, so going back under and over again in the
- * same month sends nothing, and next month starts fresh (the month is in the key).
+ * same month sends nothing, and next month starts fresh (the month is in the key). A raised limit starts again: `rearmWarnings`.
  */
 
 type Alert = { scope: string; level: Exclude<BudgetLevel, 'ok'>; message: PushMessage; onlyFor?: string };
@@ -68,9 +69,40 @@ export async function checkBudgetAlerts(groupId: Types.ObjectId, month: string):
   for (const userId of withDevices as Types.ObjectId[]) {
     for (const alert of alerts) {
       if (alert.onlyFor && alert.onlyFor !== userId.toString()) continue;
-      await sendOnce(`bud:${userId.toString()}:${month}:${alert.scope}:${alert.level}`, userId, alert.message);
+      await sendOnce(alertKey(userId.toString(), month, alert.scope, alert.level), userId, alert.message);
     }
   }
+}
+
+const alertKey = (userId: string, month: string, scope: string, level: string) => `bud:${userId}:${month}:${scope}:${level}`;
+
+/**
+ * A limit or budget of the current month went up (v19.7, R105 AC8, design §64): a level that is no longer reached may be warned about
+ * again. Not after a plain expense change, so deleting and adding again stays silent.
+ */
+export async function rearmWarnings(groupId: Types.ObjectId, month: string, raised: { memberIds?: string[]; categoryId?: string }): Promise<void> {
+  if (month !== currentMonth()) return;
+  const { overall, members, items } = await getBudgetStatuses(groupId, month);
+  const everyone = members.filter((m) => !m.left).map((m) => m.user.id);
+  const keys: string[] = [];
+  const free = (userIds: string[], scope: string, status: BudgetLevel | null | undefined) => {
+    const levels = status === 'danger' ? [] : status === 'warning' ? ['danger'] : ['danger', 'warning'];
+    keys.push(...userIds.flatMap((id) => levels.map((level) => alertKey(id, month, scope, level))));
+  };
+  for (const id of raised.memberIds ?? []) free([id], 'me', members.find((m) => m.user.id === id)?.status);
+  if (raised.memberIds) free(everyone, 'overall', overall?.status);
+  if (raised.categoryId) {
+    const item = items.find((i) => (i.category as { id?: string } | null)?.id === raised.categoryId);
+    free(everyone, `cat:${raised.categoryId}`, item?.status);
+  }
+  if (keys.length) await PushLog.deleteMany({ key: { $in: keys } });
+}
+
+/** After the answer, like the warnings themselves. */
+export function rearmAfterResponse(res: Response, groupId: Types.ObjectId, month: string, raised: { memberIds?: string[]; categoryId?: string }): void {
+  res.on('finish', () => {
+    rearmWarnings(groupId, month, raised).catch((err) => console.error('Preparing the next budget warning failed:', (err as Error).message));
+  });
 }
 
 /**

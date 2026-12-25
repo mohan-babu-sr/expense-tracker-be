@@ -1,6 +1,6 @@
 import { isValidObjectId } from 'mongoose';
 import { z } from 'zod';
-import { isValidIsoDate } from '../services/date-utils';
+import { isValidIsoDate, todayIso } from '../services/date-utils';
 
 /** Reusable zod building blocks shared by several validators. */
 
@@ -9,6 +9,15 @@ export const objectIdSchema = z.string().refine((v) => isValidObjectId(v) && /^[
 });
 
 export const isoDateSchema = z.string().refine(isValidIsoDate, { message: 'Date must be a valid YYYY-MM-DD date' });
+
+/** v19.8 (R106 AC7): the first day an entry can have; earlier years are typing mistakes. Client twin: date.utils.ts. */
+export const EARLIEST_DATE = '2000-01-01';
+
+/** The date of something being saved. Filters use `isoDateSchema`. */
+export const entryDateSchema = isoDateSchema.refine((d) => d >= EARLIEST_DATE, { message: 'Pick a date from the year 2000 on' });
+
+/** … that has happened already. YYYY-MM-DD strings compare correctly as text. */
+export const pastDateSchema = entryDateSchema.refine((d) => d <= todayIso(), { message: 'Date cannot be in the future' });
 
 export const monthSchema = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Month must be YYYY-MM');
 

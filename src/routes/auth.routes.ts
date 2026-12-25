@@ -15,10 +15,12 @@ import {
   requireConsent,
   registerStart,
   registerVerify,
+  requireSignUpToken,
   resetPinByCode,
   saveConsent,
   updateMe,
   updatePrefs,
+  updateSetup,
   verifyPin,
   signInEmailStart,
   signInEmailVerify,
@@ -56,6 +58,7 @@ import {
   loginSchema,
   normalizeMobile,
   prefsSchema,
+  setupSchema,
   registerStartSchema,
   registerVerifySchema,
   resetPinByCodeSchema,
@@ -146,7 +149,7 @@ export const authRouter = Router();
 // R61 (v15.0): sign-up in two steps with an email code; the old one-step endpoint only asks old apps to reload.
 authRouter.post('/register', registerOutdated);
 authRouter.post('/register/start', signInLimiter, emailLimiter, requireConsent, validate(registerStartSchema), asyncHandler(registerStart));
-authRouter.post('/register/verify', signInLimiter, validate(registerVerifySchema), asyncHandler(registerVerify));
+authRouter.post('/register/verify', signInLimiter, requireSignUpToken, validate(registerVerifySchema), asyncHandler(registerVerify));
 // R61 AC5: Forgot PIN by email code.
 authRouter.post('/forgot-pin', emailLimiter, validate(forgotPinSchema), asyncHandler(forgotPin));
 authRouter.post('/reset-pin', signInLimiter, validate(resetPinByCodeSchema), asyncHandler(resetPinByCode));
@@ -223,6 +226,7 @@ meRouter.post('/push-subscriptions/test', pushLimiter, validate(endpointBodySche
 meRouter.put('/notify', validate(notifySchema), asyncHandler(updateNotify));
 // Get started checklist (R52 AC2, v14.1): group data, so an active member only.
 meRouter.get('/setup', requireMember, asyncHandler(getMySetup));
+meRouter.put('/setup', requireMember, validate(setupSchema), asyncHandler(updateSetup)); // v19.7 (R105)
 // Personal preferences — Safe to spend and upcoming payments (R43 AC2, v12).
 meRouter.put('/prefs', validate(prefsSchema), asyncHandler(updatePrefs));
 // v17.5 (R80 AC1, design §40.1): Delete my account — what it will do, then do it (PIN or Face ID). Members only.

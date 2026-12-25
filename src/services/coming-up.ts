@@ -1,7 +1,21 @@
 import type { Types } from 'mongoose';
 import { Upcoming } from '../models/upcoming.model';
 import { addDays, parseIsoDate, todayIso } from './date-utils';
+import { countedOnly } from './counted';
 import { round2 } from './money';
+import { regularMatcher } from './regular-match';
+
+/**
+ * Safe to spend's "due before month end" (R43 AC2, design §21.6): open payments due before `end`, overdue included. Left out: the
+ * not-counted category (R89 AC10) and bills that Plan › Regular has set aside already (v19.7, R105 AC6).
+ */
+export async function dueBefore(groupId: Types.ObjectId, end: Date, excluded: Types.ObjectId | null): Promise<number> {
+  const [open, inRegular] = await Promise.all([
+    Upcoming.find({ ...openIn(groupId), dueDate: { $lt: end }, ...countedOnly(excluded) }, { title: 1, dueDate: 1, amount: 1 }).lean(),
+    regularMatcher(groupId),
+  ]);
+  return round2(open.filter((u) => !inRegular(u)).reduce((sum, u) => sum + u.amount, 0));
+}
 
 /** Filter for a group's open Upcoming payments: not done, not deleted (v18.6, R93 AC4). */
 export const openIn = (groupId: Types.ObjectId) => ({ groupId, doneAt: null, deletedAt: null });

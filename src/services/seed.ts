@@ -6,9 +6,13 @@ import { hashSecret } from './secret';
 /**
  * Creates the admin account on first start (R13 AC5): username "admin", password from ADMIN_INITIAL_PASSWORD
  * (default "admin"), flagged mustChangePassword so nothing else works until it's changed.
+ * v19.8 (R106 AC5): never with the password everybody knows on the live site.
  */
-export async function seedAdmin(initialPassword: string): Promise<void> {
+export async function seedAdmin(initialPassword: string, production: boolean): Promise<void> {
   if ((await Admin.estimatedDocumentCount()) > 0) return;
+  if (production && initialPassword.trim().toLowerCase() === 'admin') {
+    throw new Error('No admin account yet: set ADMIN_INITIAL_PASSWORD to a password of your own (not "admin") before the first start (R106 AC5)');
+  }
   await Admin.create({
     username: 'admin',
     passwordHash: await hashSecret(initialPassword),

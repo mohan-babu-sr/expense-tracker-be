@@ -45,7 +45,11 @@ export interface IssueOptions {
   userId?: Types.ObjectId | null;
   /** `register` only: the checked sign-up to create when the code is right. */
   data?: Record<string, unknown> | null;
+  tokenHash?: string;
 }
+
+/** The token is random (32 bytes), so a plain hash is enough to keep it out of the database. */
+export const hashToken = (token: string): string => createHash('sha256').update(token).digest('hex');
 
 /**
  * Creates (or replaces) the code for (purpose, email) and emails it. Throws 429 when asked again within 60 s or after
@@ -75,6 +79,7 @@ export async function issueCode(purpose: EmailCodePurpose, email: string, option
         codeHash: hashCode(purpose, email, code),
         attempts: 0,
         data: options.data ?? null,
+        tokenHash: options.tokenHash ?? null,
         expiresAt: new Date(now.getTime() + EMAIL_CODE_TTL_MS),
         createdAt: now,
       },
@@ -92,12 +97,12 @@ export async function issueCode(purpose: EmailCodePurpose, email: string, option
 
 /**
  * Checks a typed code. Right → the code is deleted (works once) and its document returned. Wrong → the try stays counted;
- * the 5th wrong try uses the code up. `query` finds the pending code: by email, or by user for an email change.
+ * the 5th wrong try uses the code up. `query` finds the pending code: by email (a sign-up: and its token), or by user for an email change.
  * v19.4 (R102 AC6): the try is counted BEFORE comparing, in one conditional update, so many tries at the same moment
  * can't get more than 5 comparisons (as the PIN, services/lockout.ts).
  */
 export async function checkCode(
-  query: { purpose: EmailCodePurpose; email: string } | { purpose: EmailCodePurpose; userId: Types.ObjectId },
+  query: { purpose: EmailCodePurpose; email: string; tokenHash?: string } | { purpose: EmailCodePurpose; userId: Types.ObjectId },
   code: string,
 ): Promise<EmailCodeDoc> {
   // The TTL monitor runs about once a minute, so an expired document may still be there.

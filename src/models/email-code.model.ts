@@ -22,6 +22,8 @@ export interface IEmailCode {
   attempts: number;
   /** `register` only: the already-checked sign-up (name, mobile, pinHash, group) to create once the code is right. */
   data: Record<string, unknown> | null;
+  /** `register` only (v19.8, R106 AC1): SHA-256 of the token the asking device got; the code works only with it. */
+  tokenHash: string | null;
   expiresAt: Date;
   createdAt: Date;
 }
@@ -35,6 +37,7 @@ const emailCodeSchema = new Schema<IEmailCode>({
   codeHash: { type: String, required: true },
   attempts: { type: Number, default: 0 },
   data: { type: Schema.Types.Mixed, default: null },
+  tokenHash: { type: String, default: null },
   expiresAt: { type: Date, required: true },
   createdAt: { type: Date, required: true, default: () => new Date() },
 });

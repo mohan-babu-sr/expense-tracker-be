@@ -6,6 +6,7 @@ import { Category } from '../models/category.model';
 import { Expense } from '../models/expense.model';
 import { User } from '../models/user.model';
 import { budgetAlertsAfterResponse } from '../services/budget-alerts';
+import { tellInYourName } from '../services/expense-news';
 import { logExpenses } from '../services/changes';
 import { parseIsoDate, toIsoDate } from '../services/date-utils';
 import { type DuplicateMatchInfo, findDuplicate } from '../services/duplicates';
@@ -210,6 +211,8 @@ export async function createExpenseBatch(req: Request, res: Response): Promise<v
     const theirs = docs.filter((d) => d.userId === userId).map((d) => Expense.hydrate(d));
     await logExpenses(req, 'added', theirs, [], new Types.ObjectId(userId));
   }
+
+  tellInYourName(req, res, 'added', docs.map((d) => Expense.hydrate(d))); // R105 AC4
 
   // R28 AC4: budget alerts for every month the batch touched.
   for (const month of new Set(docs.map((d) => toIsoDate(d.date).slice(0, 7)))) {

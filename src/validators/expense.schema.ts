@@ -1,20 +1,19 @@
 import { z } from 'zod';
 import { PAYMENT_METHODS } from '../models/expense.model';
-import { todayIso } from '../services/date-utils';
 import {
   amountSchema,
   isoDateSchema,
   monthSchema,
   objectIdSchema,
   optionalTextSchema,
+  pastDateSchema,
 } from './common.schema';
 
 /** Body for POST/PUT /expenses — same rules as the Angular form (R1 AC1, NFR3). */
 export const expenseBodySchema = z.object({
   amount: amountSchema,
   categoryId: objectIdSchema,
-  // YYYY-MM-DD strings compare correctly as text, so `<=` works for "not in the future".
-  date: isoDateSchema.refine((d) => d <= todayIso(), { message: 'Date cannot be in the future' }),
+  date: pastDateSchema,
   merchant: optionalTextSchema(50, 'Merchant'),
   note: optionalTextSchema(200, 'Note'),
   paymentMethod: z.preprocess(
@@ -132,7 +131,7 @@ const bulkFieldsSchema = z
       .enum(PAYMENT_METHODS, { error: `Payment method must be one of ${PAYMENT_METHODS.join(', ')}` })
       .nullable()
       .optional(),
-    date: isoDateSchema.refine((d) => d <= todayIso(), { message: 'Date cannot be in the future' }).optional(),
+    date: pastDateSchema.optional(),
   })
   .strict()
   .refine((f) => Object.keys(f).length > 0, { message: 'Choose what to change' });

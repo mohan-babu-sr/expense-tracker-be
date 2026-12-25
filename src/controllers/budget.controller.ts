@@ -8,6 +8,7 @@ import type { IChange } from '../models/change.model';
 import { Group } from '../models/group.model';
 import { User } from '../models/user.model';
 import { getBudgetStatuses, memberBudget } from '../services/budget-status';
+import { rearmAfterResponse } from '../services/budget-alerts';
 import { logChange } from '../services/changes';
 import { currentMonth } from '../services/date-utils';
 import { setLimit, type LimitMonths } from '../services/limits';
@@ -43,6 +44,9 @@ async function logLimit(req: Request, what: Pick<IChange, 'thing' | 'name' | 'ab
   await logChange(req, { area: 'limits', ...what, ...scope, action: was === null ? 'set' : now === null ? 'removed' : 'changed', lines });
 }
 
+/** No limit any more counts as up (R105 AC8). */
+const wentUp = (was: number | null, now: number | null) => was !== null && (now === null || now > was);
+
 /** PUT /api/budgets — create, change or remove (`amount: null`, → null) the budget of a category (R8 AC1, R104). */
 export async function upsertBudget(req: Request, res: Response): Promise<void> {
   const groupId = groupIdOf(req);
@@ -60,6 +64,7 @@ export async function upsertBudget(req: Request, res: Response): Promise<void> {
   const amount = body.amount === null ? null : round2(body.amount);
   const was = await setLimit(groupId, 'category', category._id, { ...scope, amount });
   await logLimit(req, { thing: 'budget', name: category.name }, scope, was, amount);
+  if (wentUp(was, amount)) rearmAfterResponse(res, groupId, scope.month, { categoryId });
   if (amount === null) {
     res.json(null);
     return;
@@ -98,5 +103,6 @@ export async function setMemberLimit(req: Request, res: Response): Promise<void>
   const amount = body.limit === null ? null : round2(body.limit);
   const was = await setLimit(groupId, 'member', user._id, { ...scope, amount });
   await logLimit(req, { thing: 'limit', aboutId: user._id }, scope, was, amount);
+  if (wentUp(was, amount)) rearmAfterResponse(res, groupId, scope.month, { memberIds: [userId] });
   res.json(await memberBudget(groupId, user, month ?? currentMonth()));
 }

@@ -30,6 +30,8 @@ const envSchema = z.object({
     .optional(),
   PORT: z.coerce.number().int().min(1).max(65535).default(3000),
   NODE_ENV: z.enum(['development', 'production']).default('development'),
+  /** Set by Render itself. */
+  RENDER: z.preprocess(blankAsUnset, z.string().optional()),
   /** Signs session cookies (R13). Long + random; a different value on Render than locally. */
   JWT_SECRET: z
     .string({ error: 'JWT_SECRET is missing — see .env.example for how to generate one' })
@@ -140,6 +142,10 @@ const parsed = envSchema
     }
     if (v.PUSH_DRY_RUN && !v.PUSH_OUTBOX_FILE) {
       ctx.addIssue({ code: 'custom', path: ['PUSH_OUTBOX_FILE'], message: 'PUSH_OUTBOX_FILE is required with PUSH_DRY_RUN' });
+    }
+    // v19.8 (R106 AC5): without it the live site would run with the looser rules of a developer's computer.
+    if (v.RENDER && v.NODE_ENV !== 'production') {
+      ctx.addIssue({ code: 'custom', path: ['NODE_ENV'], message: 'must be "production" on Render — set it under Environment' });
     }
     if (v.NODE_ENV !== 'production') return;
     for (const key of ['WEBAUTHN_RP_ID', 'WEBAUTHN_ORIGINS'] as const) {

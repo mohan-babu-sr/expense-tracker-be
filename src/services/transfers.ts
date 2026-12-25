@@ -18,6 +18,8 @@ export interface TransferRow {
   /** `YYYY-MM-DD`. */
   date: string;
   note?: string;
+  /** v19.8 (R106 AC8): neither of them is active in the group any more → its owner may delete it. */
+  bothLeft?: true;
 }
 
 /** What one member got from (+) or gave to (−) another one in a month, both ways together. */
@@ -26,14 +28,15 @@ export interface LimitChange {
   amount: number;
 }
 
-type Raw = Pick<TransferDoc, '_id' | 'fromId' | 'toId' | 'amount' | 'date' | 'note'>;
+type Raw = Pick<TransferDoc, '_id' | 'groupId' | 'fromId' | 'toId' | 'amount' | 'date' | 'note'>;
 
 /** Names by id; an account that is gone has none (R80 AC2). */
 async function toRows(docs: Raw[]): Promise<TransferRow[]> {
   if (!docs.length) return [];
   const ids = docs.flatMap((d) => [d.fromId, d.toId]);
-  const users = await User.find({ _id: { $in: ids } }, { name: 1 }).lean();
+  const users = await User.find({ _id: { $in: ids } }, { name: 1, groupId: 1, status: 1 }).lean();
   const names = new Map(users.map((u) => [u._id.toString(), u.name]));
+  const here = (id: Types.ObjectId, groupId: Types.ObjectId) => users.some((u) => u._id.equals(id) && u.status === 'active' && u.groupId?.equals(groupId));
   const person = (id: Types.ObjectId) => ({ id: id.toString(), name: names.get(id.toString()) ?? FORMER_MEMBER });
   return docs.map((d) => ({
     id: d._id.toString(),
@@ -42,6 +45,7 @@ async function toRows(docs: Raw[]): Promise<TransferRow[]> {
     amount: d.amount,
     date: toIsoDate(d.date),
     ...(d.note && { note: d.note }),
+    ...(!here(d.fromId, d.groupId) && !here(d.toId, d.groupId) && { bothLeft: true as const }),
   }));
 }
 

@@ -503,6 +503,7 @@ const KIND_LABELS: Record<NotificationKind, string> = {
   join: 'Join request',
   owner: 'New owner',
   transfer: 'Transfer',
+  expense: 'Expense in your name',
 };
 
 /** "21 Dec 2026, 9:00 am" in IST. */

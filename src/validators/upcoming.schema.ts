@@ -1,14 +1,13 @@
 import { z } from 'zod';
 import { OUTCOMES, REMIND_DAYS, REPEATS } from '../models/upcoming.model';
-import { todayIso } from '../services/date-utils';
-import { amountSchema, isoDateSchema, objectIdSchema, optionalTextSchema } from './common.schema';
+import { amountSchema, entryDateSchema, objectIdSchema, optionalTextSchema, pastDateSchema } from './common.schema';
 
 /** POST / PUT /upcoming body — R14 AC1. Past due dates are allowed (they show as overdue). */
 export const upcomingBodySchema = z.object({
   title: z.string({ error: 'Title is required' }).trim().min(1, 'Title is required').max(60, 'Title must be at most 60 characters'),
   categoryId: objectIdSchema,
   amount: amountSchema,
-  dueDate: isoDateSchema,
+  dueDate: entryDateSchema,
   repeat: z.enum(REPEATS, { error: `Repeat must be one of ${REPEATS.join(', ')}` }).default('none'),
   note: optionalTextSchema(200, 'Note'),
   // R87 AC6. Optional: an app from before v18.1 doesn't send it — a new item gets 3, an edited one keeps its own.
@@ -28,11 +27,13 @@ export const upcomingDoneSchema = z.preprocess(
       expense: z
         .object({
           amount: amountSchema,
-          date: isoDateSchema.refine((d) => d <= todayIso(), { message: 'Date cannot be in the future' }),
+          date: pastDateSchema,
           userId: objectIdSchema,
           allowDuplicate: z.boolean().optional(),
         })
         .optional(),
+      /** `regular` only (v19.7, R105 AC5): what was really paid; missing = as planned. */
+      regularAmount: amountSchema.optional(),
     })
     .refine((b) => !(b.outcome === 'added' || b.outcome === 'not_counted') || !!b.expense, {
       message: 'The amount, date and payer are required',

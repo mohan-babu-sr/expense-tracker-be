@@ -4,7 +4,7 @@ import { groupIdOf } from '../middleware/auth';
 import { HttpError } from '../middleware/error-handler';
 import { Transfer, type TransferDoc } from '../models/transfer.model';
 import { User } from '../models/user.model';
-import { checkBudgetAlerts } from '../services/budget-alerts';
+import { checkBudgetAlerts, rearmWarnings } from '../services/budget-alerts';
 import { changesOf, factsOf, logChange, withFacts, type Facts } from '../services/changes';
 import { currentMonth, parseIsoDate } from '../services/date-utils';
 import { limitBook } from '../services/limits';
@@ -17,12 +17,15 @@ import type { TransferBody } from '../validators/transfer.schema';
 
 /* Transfers between members (v19.0, R98, design §57.1). Read with GET /budgets; written by one of the two people. */
 
-/** Runs after the answer: the other person hears of it, then the budget warnings. A problem there never fails the save. */
-function afterwards(res: Response, groupId: Types.ObjectId, months: string[], tell: () => Promise<void>): void {
+/** Runs after the answer: the other person hears of it, then the budget warnings (`gained` = whose limit may have gone up). A problem there never fails the save. */
+function afterwards(res: Response, groupId: Types.ObjectId, months: string[], gained: string[], tell: () => Promise<void>): void {
   res.on('finish', () => {
     void (async () => {
       await tell();
-      for (const month of new Set(months)) await checkBudgetAlerts(groupId, month);
+      for (const month of new Set(months)) {
+        await rearmWarnings(groupId, month, { memberIds: gained }); // R105 AC8
+        await checkBudgetAlerts(groupId, month);
+      }
     })().catch((err) => console.error('Transfer notifications failed:', (err as Error).message));
   });
 }
@@ -67,15 +70,16 @@ export async function createTransfer(req: Request, res: Response): Promise<void>
   const row = await toTransferRow(await Transfer.create({ ...fields(body), groupId, userId: req.user!._id }));
   await logChange(req, { id: new Types.ObjectId(row.id), area: 'limits', thing: 'transfer', action: 'added', lines: factsOf(factsOfTransfer(row)) });
   const me = { id: req.user!.id as string, name: req.user!.name };
-  afterwards(res, groupId, [row.date.slice(0, 7)], () => tellOther(groupId, me, row.id, null, row));
+  afterwards(res, groupId, [row.date.slice(0, 7)], [row.to.id], () => tellOther(groupId, me, row.id, null, row));
   res.status(201).json(row);
 }
 
-/** The transfer, only for one of its two people (R98 AC5). */
-async function mine(req: Request): Promise<TransferDoc> {
+/** The transfer, only for one of its two people (R98 AC5); to delete it also for the owner once both have left (R106 AC8). */
+async function mine(req: Request, toDelete = false): Promise<TransferDoc> {
   const doc = await Transfer.findOne({ _id: req.params.id as string, groupId: groupIdOf(req) });
   if (!doc) throw new HttpError(404, 'Transfer not found');
-  if (!doc.fromId.equals(req.user!._id) && !doc.toId.equals(req.user!._id)) {
+  const isMine = doc.fromId.equals(req.user!._id) || doc.toId.equals(req.user!._id);
+  if (!isMine && !(toDelete && req.user!.role === 'owner' && (await toTransferRow(doc)).bothLeft)) {
     throw new HttpError(403, 'Only the two people can change this transfer', undefined, { code: 'NOT_YOURS' });
   }
   return doc;
@@ -99,7 +103,7 @@ export async function updateTransfer(req: Request, res: Response): Promise<void>
     if (changes.length) await logChange(req, { area: 'limits', thing: 'transfer', action: 'changed', lines: withFacts(changes, now) });
     const me = { id: req.user!.id as string, name: req.user!.name };
     const samePerson = other(before, me.id) === other(row, me.id);
-    afterwards(res, groupId, [before.date.slice(0, 7), row.date.slice(0, 7)], async () => {
+    afterwards(res, groupId, [before.date.slice(0, 7), row.date.slice(0, 7)], [before.from.id, row.to.id], async () => {
       if (samePerson) return tellOther(groupId, me, row.id, before, row);
       await tellOther(groupId, me, row.id, before, null);
       await tellOther(groupId, me, row.id, null, row);
@@ -111,11 +115,11 @@ export async function updateTransfer(req: Request, res: Response): Promise<void>
 /** DELETE /api/budgets/transfers/:id → 204. */
 export async function deleteTransfer(req: Request, res: Response): Promise<void> {
   const groupId = groupIdOf(req);
-  const doc = await mine(req);
+  const doc = await mine(req, true);
   const row = await toTransferRow(doc);
   await doc.deleteOne();
   await logChange(req, { area: 'limits', thing: 'transfer', action: 'deleted', lines: factsOf(factsOfTransfer(row)) });
   const me = { id: req.user!.id as string, name: req.user!.name };
-  afterwards(res, groupId, [row.date.slice(0, 7)], () => tellOther(groupId, me, row.id, row, null));
+  afterwards(res, groupId, [row.date.slice(0, 7)], [row.from.id], () => tellOther(groupId, me, row.id, row, null));
   res.status(204).end();
 }

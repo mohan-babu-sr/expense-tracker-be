@@ -3,9 +3,8 @@ import { groupIdOf } from '../middleware/auth';
 import { Category } from '../models/category.model';
 import { EXPENSE_POPULATE, Expense } from '../models/expense.model';
 import { getBudgetStatuses } from '../services/budget-status';
-import { getComingUp, openIn } from '../services/coming-up';
-import { countedIn, countedOnly, excludedCategoryOf, notCountedOnly } from '../services/counted';
-import { Upcoming } from '../models/upcoming.model';
+import { dueBefore, getComingUp } from '../services/coming-up';
+import { countedIn, excludedCategoryOf, notCountedOnly } from '../services/counted';
 import { salarySection } from '../services/plan';
 import { addDays, addMonths, currentMonth, daysInMonth, monthRange, todayIso } from '../services/date-utils';
 import type { DashboardQuery, RecapQuery } from '../validators/dashboard.schema';
@@ -95,7 +94,7 @@ export async function getDashboard(req: Request, res: Response): Promise<void> {
   const excluded = await excludedCategoryOf(groupId);
   const isCurrentMonth = month === today.slice(0, 7);
 
-  const [[facets], recent, budgets, comingUp, salaries, [notCounted], [due]] = await Promise.all([
+  const [[facets], recent, budgets, comingUp, salaries, [notCounted], due] = await Promise.all([
     Expense.aggregate<FacetResult>([
       { $match: countedIn(groupId, windowStart, monthEnd, excluded) },
       {
@@ -151,12 +150,7 @@ export async function getDashboard(req: Request, res: Response): Promise<void> {
       { $group: { _id: null, amount: { $sum: '$amount' }, count: { $sum: 1 } } },
     ]),
     // R43 AC2 (design §21.6): the family's open Upcoming items due by the end of the CURRENT month, overdue included.
-    isCurrentMonth
-      ? Upcoming.aggregate<{ amount: number }>([
-          { $match: { ...openIn(groupId), dueDate: { $lt: monthEnd }, ...countedOnly(excluded) } }, // R89 AC10
-          { $group: { _id: null, amount: { $sum: '$amount' } } },
-        ])
-      : Promise.resolve([]),
+    isCurrentMonth ? dueBefore(groupId, monthEnd, excluded) : 0,
   ]);
 
   const monthTotals = new Map(facets.byMonth.map((m) => [m._id, m]));
@@ -216,6 +210,6 @@ export async function getDashboard(req: Request, res: Response): Promise<void> {
     comingUp, // "Coming up" card (R14 AC6)
     plan: { month, started: salaries.started, missing: salaries.missing }, // R17 AC4 banner
     notCounted: { amount: round2(notCounted?.amount ?? 0), count: notCounted?.count ?? 0 }, // R42 AC8
-    dueThisMonth: round2(due?.amount ?? 0), // R43 AC2 — 0 for other months
+    dueThisMonth: due, // R43 AC2 — 0 for other months
   });
 }

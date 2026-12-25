@@ -10,10 +10,11 @@ import { categoryNames, changesOf, factsOf, logChange, remindText, withFacts, ty
 import { excludedCategoryOf } from '../services/counted';
 import { addMonthsClamped, parseIsoDate, toIsoDate } from '../services/date-utils';
 import { assertNotDuplicate } from '../services/duplicates';
+import { tellInYourName } from '../services/expense-news';
 import { REPEAT_LABELS } from '../services/family-sheet';
 import { round2 } from '../services/money';
 import { assertSalaryEntered } from '../services/plan';
-import { entryToTick, regularMatcher } from '../services/regular-match';
+import { entryToTick, monthRows, regularMatcher } from '../services/regular-match';
 import { saveOnce } from '../services/save-once';
 import { finishDone, finishLeftovers, untick } from '../services/upcoming-done';
 import type { UpcomingBody, UpcomingDoneBody, UpcomingQuery } from '../validators/upcoming.schema';
@@ -82,7 +83,7 @@ async function findOpenOr409(req: Request) {
 const alreadyDone = () => new HttpError(409, 'This payment is already marked done', undefined, { code: 'ALREADY_DONE' });
 
 /** GET /api/upcoming?status=open|done — open: due date ascending; done: latest 50 first (R14 AC2, AC5).
- * Open ones say when the same bill is in Plan › Regular (R89 AC11): `regular: { name, canTick } | null`.
+ * Open ones say when the same bill is in Plan › Regular (R89 AC11, R105 AC5): `regular: { name, canTick, month, amount, paid } | null`.
  * Done ones the caller may still undo carry `undoUntil` (v18.3, R90 AC1). */
 export async function listUpcoming(req: Request, res: Response): Promise<void> {
   const { status } = req.query as unknown as UpcomingQuery;
@@ -104,10 +105,12 @@ export async function listUpcoming(req: Request, res: Response): Promise<void> {
     return;
   }
   const matchOf = await regularMatcher(groupId);
+  const matches = items.map(matchOf);
+  const rowOf = await monthRows(groupId, matches.filter((m) => m !== null));
   res.json(
-    items.map((item) => {
-      const match = matchOf(item);
-      return { ...item.toJSON(), regular: match && { name: match.name, canTick: match.canTick } };
+    items.map((item, i) => {
+      const match = matches[i];
+      return { ...item.toJSON(), regular: match ? { name: match.name, canTick: match.canTick, month: match.month, ...rowOf(match) } : null };
     }),
   );
 }
@@ -208,14 +211,17 @@ export async function markUpcomingDone(req: Request, res: Response): Promise<voi
     if (excluded?.equals(found.categoryId)) outcome = 'not_counted'; // the Done list says what really happened
   }
 
-  let tickedEntryId: Types.ObjectId | null = null;
+  let ticked: Awaited<ReturnType<typeof entryToTick>> = null;
   if (outcome === 'regular') {
     const match = (await regularMatcher(found.groupId))(found);
     if (!match) throw new HttpError(400, 'This payment is not in Plan › Regular any more. Choose another option.');
-    tickedEntryId = await entryToTick(found.groupId, match);
+    ticked = await entryToTick(found.groupId, match);
   }
+  // R105 AC5: another amount than planned, for that month only.
+  const paid = ticked && body.regularAmount !== undefined ? round2(body.regularAmount) : null;
+  const differs = paid !== null && paid !== ticked!.amount;
 
-  const making: IUpcoming['making'] = { tick: !!tickedEntryId };
+  const making: IUpcoming['making'] = { tick: !!ticked };
   if (fields) making.expense = { _id: new Types.ObjectId(), ...fields };
   if (found.repeat !== 'none') {
     const dueDay = found.dueDay ?? found.dueDate.getUTCDate();
@@ -244,7 +250,8 @@ export async function markUpcomingDone(req: Request, res: Response): Promise<voi
         ...(fields && { paidAmount: fields.amount }),
         ...(making.expense && { expenseId: making.expense._id }),
         ...(making.next && { nextId: making.next._id }),
-        ...(tickedEntryId && { tickedEntryId }),
+        ...(ticked && { tickedEntryId: ticked._id }),
+        ...(differs && { paidAmount: paid, tickedAmount: ticked!.amount }),
       },
     },
     { returnDocument: 'after' },
@@ -260,9 +267,10 @@ export async function markUpcomingDone(req: Request, res: Response): Promise<voi
     ...RECORD,
     action: 'done',
     name: item.title,
-    lines: factsOf({ amount: fields?.amount ?? item.amount, outcome: outcome && OUTCOME_LABELS[outcome], date: fields && toIsoDate(fields.date), paidBy: fields?.userId, dueDate: toIsoDate(item.dueDate) }),
+    lines: factsOf({ amount: item.paidAmount ?? item.amount, outcome: outcome && OUTCOME_LABELS[outcome], date: fields && toIsoDate(fields.date), paidBy: fields?.userId, dueDate: toIsoDate(item.dueDate) }),
   });
   await Promise.all([item.populate('category'), next?.populate('category'), expense?.populate(EXPENSE_POPULATE)]);
+  if (expense) tellInYourName(req, res, 'added', [expense]); // R105 AC4
   if (fields) budgetAlertsAfterResponse(res, fields.groupId, toIsoDate(fields.date).slice(0, 7)); // R28 AC4
   res.json({ done: item, next, expense });
 }
@@ -280,7 +288,7 @@ async function takeBack(item: HydratedDocument<IUpcoming>): Promise<void> {
 
 const REOPEN = {
   $set: { doneAt: null },
-  $unset: { outcome: 1, paidAmount: 1, doneBy: 1, expenseId: 1, nextId: 1, tickedEntryId: 1, making: 1 },
+  $unset: { outcome: 1, paidAmount: 1, doneBy: 1, expenseId: 1, nextId: 1, tickedEntryId: 1, tickedAmount: 1, making: 1 },
 } as const;
 
 /** Undo of Mark done works this long (the same as Add several's, §25.8). */

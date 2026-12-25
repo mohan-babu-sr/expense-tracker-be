@@ -35,16 +35,22 @@ export async function finishDone(
   if (making.tick) {
     await RegularEntry.updateOne(
       { _id: item.tickedEntryId, groupId: item.groupId, paidAt: null },
-      { $set: { paidAt: item.doneAt, paidBy: item.doneBy ?? null } },
+      { $set: { paidAt: item.doneAt, paidBy: item.doneBy ?? null, ...(item.tickedAmount !== undefined && { amount: item.paidAmount }) } },
     );
   }
   await Upcoming.updateOne({ _id: item._id }, { $unset: { making: 1 } });
   return { expense, next };
 }
 
-/** Takes the tick back, only if it is the one this payment made. */
-export async function untick(item: Pick<IUpcoming, 'tickedEntryId' | 'groupId' | 'doneAt'>): Promise<void> {
+/** Takes the tick back, only if it is the one this payment made; the planned amount too, unless somebody changed it since (R105 AC5). */
+export async function untick(item: Pick<IUpcoming, 'tickedEntryId' | 'groupId' | 'doneAt' | 'tickedAmount' | 'paidAmount'>): Promise<void> {
   if (!item.tickedEntryId || !item.doneAt) return;
+  if (item.tickedAmount !== undefined) {
+    await RegularEntry.updateOne(
+      { _id: item.tickedEntryId, groupId: item.groupId, paidAt: item.doneAt, amount: item.paidAmount },
+      { $set: { amount: item.tickedAmount } },
+    );
+  }
   await RegularEntry.updateOne(
     { _id: item.tickedEntryId, groupId: item.groupId, paidAt: item.doneAt },
     { $set: { paidAt: null, paidBy: null } },

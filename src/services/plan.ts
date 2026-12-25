@@ -240,13 +240,19 @@ async function missingEntries(
   return missing;
 }
 
-/** Regular payments of `month` not marked paid, whether or not someone has opened the plan yet (v18.6, R93 AC2). */
-export async function unpaidRegularCount(groupId: Types.ObjectId, month: string, start: string | null): Promise<number> {
-  const [unpaid, missing] = await Promise.all([
-    RegularEntry.countDocuments({ groupId, month, paidAt: null }),
+/**
+ * The regular payments of `month` with the day they are due (the last day in a shorter month; null = no day), whether or not someone has
+ * opened the plan yet (v18.6, R93 AC2; v19.7, R105 AC7).
+ */
+export async function regularDueDays(groupId: Types.ObjectId, month: string, start: string | null): Promise<{ day: number | null; paid: boolean }[]> {
+  const [saved, missing, items] = await Promise.all([
+    RegularEntry.find({ groupId, month }, { itemId: 1, paidAt: 1 }).lean(),
     missingEntries(groupId, start, month, month),
+    RegularItem.find({ groupId }, { dueDay: 1 }).lean(),
   ]);
-  return unpaid + missing.length;
+  const dayOf = new Map(items.map((i) => [i._id.toString(), i.dueDay ? dayOfMonth(month, i.dueDay).getUTCDate() : null]));
+  const row = (id: Types.ObjectId, paid: boolean) => ({ day: dayOf.get(id.toString()) ?? null, paid });
+  return [...saved.map((e) => row(e.itemId, !!e.paidAt)), ...missing.map((m) => row(m.item._id, false))];
 }
 
 /**

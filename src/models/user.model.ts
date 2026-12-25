@@ -35,6 +35,16 @@ export interface UserPrefs {
   safeToSpend: SafeToSpendMode;
 }
 
+/** Get started's steps (R52) and what became of the list (R105 AC1). */
+export const SETUP_STEPS = ['salary', 'expense', 'limits', 'regular', 'goal', 'reminders'] as const;
+export const SETUP_STATES = ['open', 'done', 'hidden'] as const;
+/** v19.7 (R105, design §64): only for the group it names; another group starts a new list. */
+export interface UserSetup {
+  groupId: Types.ObjectId;
+  state: (typeof SETUP_STATES)[number];
+  skipped: (typeof SETUP_STEPS)[number][];
+}
+
 /** v17.6 (R81 AC7, design §41.1): how someone came to have no group. */
 export const GROUP_EXIT_REASONS = ['left', 'removed'] as const;
 export interface GroupExit {
@@ -64,6 +74,8 @@ export interface IUser extends Lockable {
   notify: NotifyPrefs;
   /** R43 AC2 (v12). */
   prefs: UserPrefs;
+  /** Missing = Home never showed the list since v19.7. */
+  setup?: UserSetup | null;
   /**
    * When they became an active member of their CURRENT group (R17 AC6 v13.4, design §23.2): salaries are expected
    * from this month on. null = account from before v13.4 → `createdAt` is used.
@@ -120,6 +132,16 @@ const userSchema = new Schema<IUser>(
     },
     prefs: {
       safeToSpend: { type: String, enum: SAFE_TO_SPEND_MODES, default: 'ignore' },
+    },
+    setup: {
+      type: new Schema<UserSetup>(
+        {
+          groupId: { type: Schema.Types.ObjectId, required: true },
+          state: { type: String, enum: SETUP_STATES, required: true },
+          skipped: { type: [String], enum: SETUP_STEPS, default: [] },
+        },
+        { _id: false },
+      ),
     },
     joinedAt: { type: Date, default: null },
     salaryFrom: { type: Date },

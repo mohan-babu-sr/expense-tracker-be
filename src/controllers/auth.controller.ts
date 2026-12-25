@@ -1,5 +1,7 @@
+import { randomBytes } from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
 import { Types, isValidObjectId } from 'mongoose';
+import { groupIdOf } from '../middleware/auth';
 import { HttpError } from '../middleware/error-handler';
 import { Admin, type AdminDoc } from '../models/admin.model';
 import { Group } from '../models/group.model';
@@ -9,7 +11,7 @@ import { removeSubscriptionsOf } from '../services/push';
 import { logoutSchema } from '../validators/push.schema';
 import { User, type UserDoc } from '../models/user.model';
 import { notCountedFieldsOf } from '../services/counted';
-import { checkCode, issueCode, wrongCodeError } from '../services/email-code';
+import { checkCode, hashToken, issueCode, wrongCodeError } from '../services/email-code';
 import { emailChangedNotice, pinResetNotice } from '../services/mail-templates';
 import { sendMail } from '../services/mailer';
 import { notifyJoinRequest } from '../services/join-alerts';
@@ -29,6 +31,7 @@ import type {
   RegisterStartBody,
   RegisterVerifyBody,
   ResetPinByCodeBody,
+  SetupBody,
   UpdateMeBody,
   VerifyPinBody,
   SignInEmailStartBody,
@@ -114,6 +117,15 @@ export function requireConsent(req: Request, res: Response, next: NextFunction):
   next();
 }
 
+/** Runs before `validate(registerVerifySchema)`: no token = an app older than v19.8 (R106 AC2). */
+export function requireSignUpToken(req: Request, res: Response, next: NextFunction): void {
+  if (!(req.body as { signUpToken?: unknown } | undefined)?.signUpToken) {
+    registerOutdated(req, res);
+    return;
+  }
+  next();
+}
+
 /** What register/start keeps until the code is right (`email_codes.data`, design §27.2). The PIN is already hashed. */
 interface PendingSignUp {
   name: string;
@@ -140,8 +152,10 @@ export async function registerStart(req: Request, res: Response): Promise<void> 
 
   const data: PendingSignUp = { name: body.name, mobile: body.mobile, pinHash: await hashSecret(body.pin), group: body.group,
     consentVersion: body.consentVersion };
-  await issueCode('register', body.email, { data: { ...data } });
-  res.status(202).json({ email: body.email });
+  // R106 AC1: whoever asks later for the same address can't finish this sign-up, nor I theirs.
+  const signUpToken = randomBytes(32).toString('base64url');
+  await issueCode('register', body.email, { data: { ...data }, tokenHash: hashToken(signUpToken) });
+  res.status(202).json({ email: body.email, signUpToken });
 }
 
 /**
@@ -150,8 +164,8 @@ export async function registerStart(req: Request, res: Response): Promise<void> 
  * have taken the number, email or group code in the meantime (the code is spent either way).
  */
 export async function registerVerify(req: Request, res: Response): Promise<void> {
-  const { email, code } = req.body as RegisterVerifyBody;
-  const pending = (await checkCode({ purpose: 'register', email }, code)).data as unknown as PendingSignUp;
+  const { email, code, signUpToken } = req.body as RegisterVerifyBody;
+  const pending = (await checkCode({ purpose: 'register', email, tokenHash: hashToken(signUpToken) }, code)).data as unknown as PendingSignUp;
 
   if (await User.exists({ mobile: pending.mobile })) throw mobileTaken();
   if (await User.exists({ email })) throw emailTaken();
@@ -272,6 +286,14 @@ export async function updatePrefs(req: Request, res: Response): Promise<void> {
   const { safeToSpend } = req.body as PrefsBody;
   const updated = await User.findByIdAndUpdate(req.user!._id, { $set: { 'prefs.safeToSpend': safeToSpend } }, { new: true });
   res.json(updated!.prefs);
+}
+
+/** PUT /api/me/setup — Get started of the current group (v19.7, R105 AC1): the state and the skipped steps, whole. */
+export async function updateSetup(req: Request, res: Response): Promise<void> {
+  const { state, skipped } = req.body as SetupBody;
+  const setup = { groupId: groupIdOf(req), state, skipped: [...new Set(skipped)] };
+  await User.updateOne({ _id: req.user!._id }, { $set: { setup } });
+  res.json(setup);
 }
 
 /** PUT /api/me — change own name. Mobile and group can't be changed here (R13 AC4). */

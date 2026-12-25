@@ -17,7 +17,9 @@ cp .env.example .env       # then fill in the values (see below)
 npm run dev                # check http://localhost:3000/api/health
 ```
 
-The first start creates the `admin` account. Its password is `ADMIN_INITIAL_PASSWORD` (default `admin`) and must be changed at the first sign-in.
+The first start creates the `admin` account. Its password is `ADMIN_INITIAL_PASSWORD` (default `admin`) and must be changed at the first sign-in. With `NODE_ENV=production` the server
+doesn't start with the default: set your own. Then choose another name than `admin` in the app: Settings › Password and admin name. If you forget it, look in
+the `admins` collection.
 
 > **Check `MONGODB_DB_NAME` before you start.** If `.env` points at the live database, local testing changes real data.
 
@@ -31,9 +33,9 @@ Never commit `.env`, and use **different** secrets locally and on Render. `.env.
 | `MONGODB_URI` | yes | Atlas connection string (`mongodb+srv://...`) |
 | `MONGODB_DB_NAME` | no | Replaces the database named in the URI. Locally `expense_tracker_dev`; not set on Render (live database). |
 | `PORT` | no | Default `3000` |
-| `NODE_ENV` | production | `development` (default) or `production`, which turns on Secure cookies and requires the values marked "production" below |
+| `NODE_ENV` | production | `development` (default) or `production`, which turns on Secure cookies and requires the values marked "production" below. On Render anything else stops the start |
 | `JWT_SECRET` | yes | At least 32 characters. Signs the session cookies. |
-| `ADMIN_INITIAL_PASSWORD` | no | First admin password (default `admin`) |
+| `ADMIN_INITIAL_PASSWORD` | no | First admin password (default `admin`, refused in production while there is no admin) |
 | `WEBAUTHN_RP_ID`, `WEBAUTHN_ORIGINS` | production | Passkeys: the site's domain, and its full address(es) separated by commas. Local default: `localhost`, `http://localhost:4200`. |
 | `WEBAUTHN_RP_NAME` | no | Default `Expense Tracker` |
 | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` | production | Phone notifications: `npx web-push generate-vapid-keys`. Not set locally → notifications are off. |

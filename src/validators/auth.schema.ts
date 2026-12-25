@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { GROUP_CODE_PATTERN } from '../models/group.model';
-import { MOBILE_PATTERN, SAFE_TO_SPEND_MODES } from '../models/user.model';
+import { MOBILE_PATTERN, SAFE_TO_SPEND_MODES, SETUP_STATES, SETUP_STEPS } from '../models/user.model';
 
 /**
  * Accepts the ways people type a number — "98765 43210", "+91 98765-43210", "098765…" — and keeps the
@@ -111,7 +111,7 @@ export const emailVerifySchema = z.strictObject({ code: emailCode });
 export type EmailVerifyBody = z.infer<typeof emailVerifySchema>;
 
 /** POST /auth/register/verify (R61 AC4). */
-export const registerVerifySchema = z.object({ email, code: emailCode });
+export const registerVerifySchema = z.object({ email, code: emailCode, signUpToken: z.string().max(100) });
 export type RegisterVerifyBody = z.infer<typeof registerVerifySchema>;
 
 /** POST /auth/sign-in/email/start (R63 AC2). */
@@ -142,6 +142,10 @@ export const updateMeSchema = z.strictObject({ name: personName });
 /** PUT /me/prefs (R43 AC2, design §21.3) — personal app preferences. */
 export const prefsSchema = z.strictObject({ safeToSpend: z.enum(SAFE_TO_SPEND_MODES) });
 export type PrefsBody = z.infer<typeof prefsSchema>;
+
+/** PUT /me/setup (v19.7, R105 AC1): Get started as this member left it. */
+export const setupSchema = z.strictObject({ state: z.enum(SETUP_STATES), skipped: z.array(z.enum(SETUP_STEPS)).max(SETUP_STEPS.length) });
+export type SetupBody = z.infer<typeof setupSchema>;
 export type UpdateMeBody = z.infer<typeof updateMeSchema>;
 
 /** PUT /me/pin (R13 AC4). `endpoint`: this device's notifications, which stay on (v18.2, R89 AC3). */

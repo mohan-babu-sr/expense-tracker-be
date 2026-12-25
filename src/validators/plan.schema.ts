@@ -1,8 +1,7 @@
 import { z } from 'zod';
 import { REMIND_DAYS } from '../models/upcoming.model';
-import { todayIso } from '../services/date-utils';
 import { EXTRA_INCOME_SOURCES } from '../models/extra-income.model';
-import { amountSchema, isoDateSchema, monthSchema, objectIdSchema, optionalTextSchema } from './common.schema';
+import { amountSchema, monthSchema, objectIdSchema, optionalTextSchema, pastDateSchema } from './common.schema';
 
 /** `?month=YYYY-MM` (default: current month) — plan endpoints (design §12.4). */
 export const planQuerySchema = z.object({
@@ -65,7 +64,7 @@ export type RegularEntryBody = z.infer<typeof regularEntryBodySchema>;
 /** POST /savings/withdrawals body — R19 AC5. */
 export const withdrawalBodySchema = z.object({
   amount: amountSchema,
-  date: isoDateSchema.refine((d) => d <= todayIso(), { message: 'Date cannot be in the future' }),
+  date: pastDateSchema,
   reason: z
     .string({ error: 'Reason is required' })
     .trim()
@@ -92,7 +91,7 @@ export type SavingsGoalBody = z.infer<typeof savingsGoalBodySchema>;
 /** POST /savings/extra-income body — R20 AC1. The plan-start check needs the group, so it lives in the controller. */
 export const extraIncomeBodySchema = z.object({
   amount: amountSchema,
-  date: isoDateSchema.refine((d) => d <= todayIso(), { message: 'Date cannot be in the future' }),
+  date: pastDateSchema,
   source: z.enum(EXTRA_INCOME_SOURCES, { error: 'Pick a source' }),
   note: optionalTextSchema(100, 'Note'),
 });

@@ -40,7 +40,7 @@ export interface IUpcoming {
   doneAt: Date | null;
   /** R87: set together with doneAt. No outcome = done before v18.1 (or by an app from before it). */
   outcome?: Outcome;
-  /** The amount of the expense that was added. */
+  /** The amount of the expense that was added, or saved for the month in Plan › Regular (R105 AC5). */
   paidAmount?: number;
   /** For Undo only (design §47.1): who marked it, the expense it added, the next one it created. */
   doneBy?: Types.ObjectId;
@@ -48,6 +48,8 @@ export interface IUpcoming {
   nextId?: Types.ObjectId;
   /** The month's regular payment it ticked (outcome `regular`). */
   tickedEntryId?: Types.ObjectId;
+  /** What the plan had before `paidAmount`, for Undo (v19.7, R105 AC5). */
+  tickedAmount?: number;
   /** Only while Mark done is under way (services/upcoming-done.ts): what is still to be made. */
   making?: { tick: boolean; expense?: Record<string, unknown> & { _id: Types.ObjectId }; next?: Record<string, unknown> & { _id: Types.ObjectId } };
   /** null = active; set on delete so Undo can restore it (R14 AC4). */
@@ -72,6 +74,7 @@ const upcomingSchema = new Schema<IUpcoming>(
     expenseId: { type: Schema.Types.ObjectId, ref: 'Expense' },
     nextId: { type: Schema.Types.ObjectId, ref: 'Upcoming' },
     tickedEntryId: { type: Schema.Types.ObjectId, ref: 'RegularEntry' },
+    tickedAmount: { type: Number },
     making: { type: Schema.Types.Mixed },
     deletedAt: { type: Date, default: null },
   },
@@ -84,7 +87,7 @@ const upcomingSchema = new Schema<IUpcoming>(
       transform: (doc: unknown, ret: Record<string, unknown>) => {
         toJsonOptions.transform(doc, ret);
         if (ret.dueDate instanceof Date) ret.dueDate = toIsoDate(ret.dueDate); // API sends YYYY-MM-DD
-        for (const internal of ['deletedAt', 'dueDay', 'doneBy', 'expenseId', 'nextId', 'tickedEntryId', 'making']) delete ret[internal];
+        for (const internal of ['deletedAt', 'dueDay', 'doneBy', 'expenseId', 'nextId', 'tickedEntryId', 'tickedAmount', 'making']) delete ret[internal];
         return ret;
       },
     },

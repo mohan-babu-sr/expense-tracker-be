@@ -50,7 +50,7 @@ async function stop(server: Server): Promise<void> {
 // (Default categories are now seeded per group when a group is created — R13 AC10.)
 async function main(): Promise<void> {
   await connectDb(env.MONGODB_URI, env.MONGODB_DB_NAME, env.NODE_ENV === 'production');
-  await seedAdmin(env.ADMIN_INITIAL_PASSWORD);
+  await seedAdmin(env.ADMIN_INITIAL_PASSWORD, env.NODE_ENV === 'production');
   if (env.BACKUP_KEY && !env.BACKUP_ENCRYPTION_KEY) {
     console.warn('⚠️  BACKUP_KEY is set but BACKUP_ENCRYPTION_KEY is not — full backups answer 503 (design §38.7)');
   }

@@ -26,9 +26,12 @@ export async function tellOther(
   if (!user) return;
 
   const month = row.date.slice(0, 7);
-  const name = MONTH_NAMES[Number(month.slice(5)) - 1];
-  const { limit, baseLimit } = await memberBudget(groupId, user, month);
-  const now = limit === null ? null : `${before ? 'your' : 'Your'} ${name} limit is ${after ? 'now ' : ''}${rupees(limit)}${!after && limit === baseLimit ? ' again' : ''}`;
+  const limitLine = async (m: string): Promise<string | null> => {
+    const { limit, baseLimit } = await memberBudget(groupId, user, m);
+    const name = MONTH_NAMES[Number(m.slice(5)) - 1];
+    return limit === null ? null : `${before ? 'your' : 'Your'} ${name} limit is ${after ? 'now ' : ''}${rupees(limit)}${!after && limit === baseLimit ? ' again' : ''}`;
+  };
+  const now = await limitLine(month);
 
   let title: string;
   let parts: (string | null | undefined)[];
@@ -38,7 +41,8 @@ export async function tellOther(
   } else {
     title = `${me.name} ${after ? 'changed' : 'deleted'} a transfer`;
     const amount = after && before.amount !== after.amount ? `${rupees(before.amount)} → ${rupees(after.amount)}` : rupees(row.amount);
-    parts = [amount, now];
+    const left = before.date.slice(0, 7); // v19.8 (R106 AC6): moved to another month → both limits changed
+    parts = [amount, left === month ? null : await limitLine(left), now];
   }
   await sendToUser(user._id, {
     kind: 'transfer',

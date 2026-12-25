@@ -22,6 +22,7 @@ import { hashSecret } from '../services/secret';
 import { setSessionCookie } from '../services/session';
 import type {
   ChangeAdminPasswordBody,
+  ChangeAdminUsernameBody,
   CreateGroupBody,
   CreateUserBody,
   DeleteUserQuery,
@@ -106,6 +107,22 @@ export async function changeAdminPassword(req: Request, res: Response): Promise<
   await admin.save();
 
   setSessionCookie(res, { sub: admin.id as string, kind: 'admin', ver: admin.tokenVersion });
+  res.status(204).end();
+}
+
+/** PUT /api/admin/username (v19.8, R106 AC3) → 204. The session names the admin by id, so nobody is signed out. */
+export async function changeAdminUsername(req: Request, res: Response): Promise<void> {
+  const admin = req.admin!;
+  const { currentPassword, username } = req.body as ChangeAdminUsernameBody;
+  await verifySecretWithLockout(Admin, admin, currentPassword, admin.passwordHash, () => {
+    return new HttpError(400, 'Current password is incorrect', { currentPassword: 'Current password is incorrect' });
+  });
+  try {
+    await Admin.updateOne({ _id: admin._id }, { $set: { username } });
+  } catch (err) {
+    if ((err as { code?: unknown }).code === 11000) throw new HttpError(409, 'This name is taken', { username: 'This name is taken' });
+    throw err;
+  }
   res.status(204).end();
 }
 

@@ -7,6 +7,7 @@ import {
   adminUpdateUser,
   approveUser,
   changeAdminPassword,
+  changeAdminUsername,
   disableUser,
   enableUser,
   listGroups,
@@ -25,6 +26,7 @@ import { requireAdmin, requireAuth } from '../middleware/auth';
 import { validate } from '../middleware/validate';
 import {
   changeAdminPasswordSchema,
+  changeAdminUsernameSchema,
   createGroupSchema,
   createUserSchema,
   deleteUserQuerySchema,
@@ -51,6 +53,8 @@ adminRouter.put(
 
 // Everything else: admin who has already changed the initial password.
 adminRouter.use(requireAdmin());
+
+adminRouter.put('/username', validate(changeAdminUsernameSchema), asyncHandler(changeAdminUsername)); // R106 AC3
 
 adminRouter.get('/groups', asyncHandler(listGroups));
 adminRouter.post('/groups', validate(createGroupSchema), asyncHandler(adminCreateGroup));

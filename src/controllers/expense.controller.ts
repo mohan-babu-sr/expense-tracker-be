@@ -15,6 +15,7 @@ import { categoryNames, changesOf, expenseFacts, logExpenses } from '../services
 import { assertNotDuplicate } from '../services/duplicates';
 import { assertSalaryEntered } from '../services/plan';
 import { excludedCategoryOf } from '../services/counted';
+import { tellInYourName } from '../services/expense-news';
 import { round2 } from '../services/money';
 import type {
   ExpenseBody,
@@ -249,6 +250,7 @@ export async function createExpense(req: Request, res: Response): Promise<void> 
   if (!body.allowDuplicate) await assertNotDuplicate(fields); // R30: "Add anyway" sends allowDuplicate
   const expense = await Expense.create(fields);
   if (fields.userId !== req.user!.id) await logExpenses(req, 'added', [expense], [], expense.userId); // R104 AC9
+  tellInYourName(req, res, 'added', [expense]); // R105 AC4
   await expense.populate(EXPENSE_POPULATE);
   budgetAlertsAfterResponse(res, fields.groupId, toIsoDate(fields.date).slice(0, 7)); // R28 AC4
   res.status(201).json(expense);
@@ -267,10 +269,12 @@ export async function updateExpense(req: Request, res: Response): Promise<void> 
   }
   const nameOf = await categoryNames([expense.categoryId, fields.categoryId]);
   const was = expenseFacts(expense, nameOf);
+  const moved = fields.userId !== expense.userId.toString();
   expense.set(fields);
   await expense.save();
   const changes = changesOf(was, expenseFacts(expense, nameOf));
   if (changes.length) await logExpenses(req, 'changed', [expense], changes); // R104 AC9
+  if (moved) tellInYourName(req, res, 'moved', [expense]); // R105 AC4
   await expense.populate(EXPENSE_POPULATE);
   // R28 AC4: only the month the expense is in NOW can go up; the month it left can only go down.
   budgetAlertsAfterResponse(res, fields.groupId, monthOf(fields.date));

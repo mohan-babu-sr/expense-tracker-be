@@ -22,6 +22,20 @@ export const changeAdminPasswordSchema = z
   });
 export type ChangeAdminPasswordBody = z.infer<typeof changeAdminPasswordSchema>;
 
+/** PUT /admin/username (v19.8, R106 AC3): lower case, as it is stored and signed in with. */
+export const changeAdminUsernameSchema = z.strictObject({
+  currentPassword: enteredSecret,
+  username: z
+    .string({ error: 'Enter a new name' })
+    .trim()
+    .toLowerCase()
+    .min(8, 'At least 8 characters')
+    .max(50, 'At most 50 characters')
+    .regex(/^[a-z0-9._-]+$/, 'Only letters, digits, dot, dash and underscore')
+    .refine((v) => !v.includes('admin'), { message: 'Choose a name without "admin"' }),
+});
+export type ChangeAdminUsernameBody = z.infer<typeof changeAdminUsernameSchema>;
+
 /** POST /admin/groups (R13 AC6). */
 export const createGroupSchema = z.strictObject({ name: groupName, code: groupCode });
 export type CreateGroupBody = z.infer<typeof createGroupSchema>;
