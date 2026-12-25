@@ -1,13 +1,16 @@
 import type { Request, Response } from 'express';
-import type { Types } from 'mongoose';
+import { Types } from 'mongoose';
 import { groupIdOf } from '../middleware/auth';
 import { HttpError } from '../middleware/error-handler';
 import { Transfer, type TransferDoc } from '../models/transfer.model';
 import { User } from '../models/user.model';
 import { checkBudgetAlerts } from '../services/budget-alerts';
-import { parseIsoDate } from '../services/date-utils';
+import { changesOf, factsOf, logChange, withFacts, type Facts } from '../services/changes';
+import { currentMonth, parseIsoDate } from '../services/date-utils';
+import { limitBook } from '../services/limits';
 import { activeIn } from '../services/members';
 import { round2 } from '../services/money';
+import { monthLabel } from '../services/plan';
 import { tellOther } from '../services/transfer-news';
 import { toTransferRow, type TransferRow } from '../services/transfers';
 import type { TransferBody } from '../validators/transfer.schema';
@@ -34,11 +37,14 @@ async function checkPeople(req: Request, body: TransferBody, keep?: TransferDoc)
   }
   const pair = [body.fromId, body.toId].sort().join();
   if (keep && [keep.fromId.toString(), keep.toId.toString()].sort().join() === pair) return;
-  const users = await User.find({ _id: { $in: [body.fromId, body.toId] }, ...activeIn(groupIdOf(req)) }, { name: 1, monthlyLimit: 1 });
+  const users = await User.find({ _id: { $in: [body.fromId, body.toId] }, ...activeIn(groupIdOf(req)) }, { name: 1 });
   if (users.length < 2) throw new HttpError(400, 'Validation failed', { otherId: 'This person is not in your group' });
-  const without = users.find((u) => u.monthlyLimit === null || u.monthlyLimit === undefined);
+  const month = body.date.slice(0, 7);
+  const book = await limitBook(groupIdOf(req));
+  const without = users.find((u) => book.amountOf('member', u.id as string, month) === null);
   if (without) {
-    const message = without.id === me ? 'You have no monthly limit yet' : `${without.name} has no monthly limit yet`;
+    const when = month === currentMonth() ? 'yet' : `in ${monthLabel(month)}`; // v19.6 (R104 AC7)
+    const message = without.id === me ? `You have no monthly limit ${when}` : `${without.name} has no monthly limit ${when}`;
     throw new HttpError(400, message, { otherId: message });
   }
 }
@@ -51,12 +57,15 @@ const fields = (b: TransferBody) => ({
   note: b.note,
 });
 
+const factsOfTransfer = (t: TransferRow): Facts => ({ amount: t.amount, from: t.from.id, to: t.to.id, date: t.date, note: t.note });
+
 /** POST /api/budgets/transfers → 201 + the transfer. */
 export async function createTransfer(req: Request, res: Response): Promise<void> {
   const groupId = groupIdOf(req);
   const body = req.body as TransferBody;
   await checkPeople(req, body);
   const row = await toTransferRow(await Transfer.create({ ...fields(body), groupId, userId: req.user!._id }));
+  await logChange(req, { id: new Types.ObjectId(row.id), area: 'limits', thing: 'transfer', action: 'added', lines: factsOf(factsOfTransfer(row)) });
   const me = { id: req.user!.id as string, name: req.user!.name };
   afterwards(res, groupId, [row.date.slice(0, 7)], () => tellOther(groupId, me, row.id, null, row));
   res.status(201).json(row);
@@ -85,6 +94,9 @@ export async function updateTransfer(req: Request, res: Response): Promise<void>
   const row = await toTransferRow(doc);
 
   if (changed) {
+    const now = factsOfTransfer(row);
+    const changes = changesOf(factsOfTransfer(before), now);
+    if (changes.length) await logChange(req, { area: 'limits', thing: 'transfer', action: 'changed', lines: withFacts(changes, now) });
     const me = { id: req.user!.id as string, name: req.user!.name };
     const samePerson = other(before, me.id) === other(row, me.id);
     afterwards(res, groupId, [before.date.slice(0, 7), row.date.slice(0, 7)], async () => {
@@ -102,6 +114,7 @@ export async function deleteTransfer(req: Request, res: Response): Promise<void>
   const doc = await mine(req);
   const row = await toTransferRow(doc);
   await doc.deleteOne();
+  await logChange(req, { area: 'limits', thing: 'transfer', action: 'deleted', lines: factsOf(factsOfTransfer(row)) });
   const me = { id: req.user!.id as string, name: req.user!.name };
   afterwards(res, groupId, [row.date.slice(0, 7)], () => tellOther(groupId, me, row.id, row, null));
   res.status(204).end();

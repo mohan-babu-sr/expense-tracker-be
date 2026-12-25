@@ -6,6 +6,7 @@ import { Category } from '../models/category.model';
 import { Expense } from '../models/expense.model';
 import { User } from '../models/user.model';
 import { budgetAlertsAfterResponse } from '../services/budget-alerts';
+import { logExpenses } from '../services/changes';
 import { parseIsoDate, toIsoDate } from '../services/date-utils';
 import { type DuplicateMatchInfo, findDuplicate } from '../services/duplicates';
 import { round2 } from '../services/money';
@@ -204,6 +205,12 @@ export async function createExpenseBatch(req: Request, res: Response): Promise<v
     return;
   }
 
+  // v19.6 (R104 AC9): the ones in someone else's name, one row per person.
+  for (const userId of new Set(docs.map((d) => d.userId).filter((id) => id !== me))) {
+    const theirs = docs.filter((d) => d.userId === userId).map((d) => Expense.hydrate(d));
+    await logExpenses(req, 'added', theirs, [], new Types.ObjectId(userId));
+  }
+
   // R28 AC4: budget alerts for every month the batch touched.
   for (const month of new Set(docs.map((d) => toIsoDate(d.date).slice(0, 7)))) {
     budgetAlertsAfterResponse(res, groupId, month);
@@ -228,7 +235,9 @@ export async function undoExpenseBatch(req: Request, res: Response): Promise<voi
     'batch.by': req.user!._id,
     createdAt: { $gte: new Date(Date.now() - BATCH_UNDO_MS) },
   };
-  const result = await Expense.updateMany(filter, { $set: { deletedAt: new Date() } });
+  const docs = await Expense.find(filter).lean();
+  const result = await Expense.updateMany({ ...filter, _id: { $in: docs.map((d) => d._id) } }, { $set: { deletedAt: new Date() } });
   if (!result.modifiedCount) throw new HttpError(404, 'Nothing to undo');
+  await logExpenses(req, 'deleted', docs); // R104 AC9
   res.json({ removed: result.modifiedCount });
 }

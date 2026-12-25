@@ -1,12 +1,14 @@
 import type { Types } from 'mongoose';
 import { Budget } from '../models/budget.model';
+import { Category } from '../models/category.model';
 import { Expense } from '../models/expense.model';
 import { User, type UserDoc, type UserRole } from '../models/user.model';
 import { countedIn, excludedCategoryOf } from './counted';
-import { monthRange } from './date-utils';
+import { addMonths, currentMonth, monthRange } from './date-utils';
+import { limitBook, type LimitBook } from './limits';
 import { round2 } from './money';
 import { activeIn } from './members';
-import { netFor, transfersIn, type LimitChange, type TransferRow } from './transfers';
+import { FORMER_MEMBER, netFor, transfersIn, type LimitChange, type TransferRow } from './transfers';
 
 export type BudgetLevel = 'ok' | 'warning' | 'danger';
 
@@ -15,18 +17,24 @@ export interface BudgetStatus {
   id: string;
   category: unknown | null; // populated category JSON; null for the overall budget
   budget: number;
+  /** v19.6 (R104 AC3): the next month's amount when this is the current month, else the same as `budget`. */
+  normal: number | null;
   spent: number;
   percent: number;
   status: BudgetLevel;
 }
 
-/** design §10.2 — one active member's limit and what they spent (R15 AC2). Nulls when no limit is set. */
+/** design §10.2 — one member's limit and what they spent (R15 AC2). Nulls when no limit is set. */
 export interface MemberBudget {
   user: { id: string; name: string; role: UserRole };
   /** With the month's transfers (v19.0, R98 AC2); can be 0 or less when they gave it all away. */
   limit: number | null;
-  /** The limit the owner set, the same every month. */
+  /** The limit the owner set for this month. */
   baseLimit: number | null;
+  /** v19.6 (R104 AC3): the next month's when this is the current month, else the same as `baseLimit`. */
+  normal: number | null;
+  /** v19.6 (R104 AC5): no longer in the group, but had a limit in this month. `on` = the day they left. */
+  left?: { on: string | null };
   /** Got from (+) or gave to (−) each other member this month. */
   transfers: LimitChange[];
   spent: number;
@@ -57,16 +65,17 @@ export function budgetLevel(spent: number, budget: number): BudgetLevel {
 }
 
 /** A member row from the user, their spending and the transfers of one month. */
-function toMemberBudget(user: UserDoc, spentRaw: number, monthTransfers: TransferRow[]): MemberBudget {
+function toMemberBudget(user: MemberBudget['user'], book: LimitBook, month: string, spentRaw: number, monthTransfers: TransferRow[]): MemberBudget {
   const spent = round2(spentRaw);
-  const baseLimit = user.monthlyLimit ?? null;
-  const transfers = netFor(user.id as string, monthTransfers);
+  const baseLimit = book.amountOf('member', user.id, month);
+  const transfers = netFor(user.id, monthTransfers);
   const limit = baseLimit === null ? null : round2(transfers.reduce((sum, t) => sum + t.amount, baseLimit));
   const balance = limit === null ? null : round2(limit - spent);
   return {
-    user: { id: user.id, name: user.name, role: user.role },
+    user,
     limit,
     baseLimit,
+    normal: normalOf(book, 'member', user.id, month),
     transfers,
     spent,
     balance,
@@ -76,10 +85,16 @@ function toMemberBudget(user: UserDoc, spentRaw: number, monthTransfers: Transfe
   };
 }
 
+const personOf = (user: UserDoc): MemberBudget['user'] => ({ id: user.id as string, name: user.name, role: user.role });
+
+/** What the month after has, asked only for the current month: an older one has nothing to go back to. */
+const normalOf = (book: LimitBook, kind: 'member' | 'category', id: string, month: string) =>
+  book.amountOf(kind, id, month === currentMonth() ? addMonths(month, 1) : month);
+
 /** One member's row for `month` (PUT /budgets/members/:userId, transfer notifications). */
 export async function memberBudget(groupId: Types.ObjectId, user: UserDoc, month: string): Promise<MemberBudget> {
-  const [spent, transfers] = await Promise.all([memberSpent(groupId, user._id, month), transfersIn(groupId, month)]);
-  return toMemberBudget(user, spent, transfers);
+  const [spent, transfers, book] = await Promise.all([memberSpent(groupId, user._id, month), transfersIn(groupId, month), limitBook(groupId)]);
+  return toMemberBudget(personOf(user), book, month, spent, transfers);
 }
 
 /** What one member spent in `month` (R15 AC2: expenses whose spender is that member). */
@@ -96,7 +111,8 @@ async function memberSpent(groupId: Types.ObjectId, userId: Types.ObjectId, mont
 /**
  * All of a group's budgets with what was spent against them in `month` (R8 AC2, R15 AC2–AC4).
  * Two aggregations over the same month run in parallel: spending per category and spending per member.
- * The overall budget is computed: sum of the active members' limits vs. the group's total (R15 AC3).
+ * The overall budget is computed: sum of the members' limits vs. the group's total (R15 AC3).
+ * v19.6 (R104): with the limits and budgets of `month`, also of members who have left since.
  */
 export async function getBudgetStatuses(groupId: Types.ObjectId, month: string): Promise<BudgetStatuses> {
   const { start, end } = monthRange(month);
@@ -104,9 +120,10 @@ export async function getBudgetStatuses(groupId: Types.ObjectId, month: string):
   const excluded = await excludedCategoryOf(groupId);
   const inMonth = { $match: countedIn(groupId, start, end, excluded) };
 
-  const [budgets, users, byCategory, byUser, transfers] = await Promise.all([
-    // categoryId null = the retired stored overall budget (removed by migrate:v3) — ignored here.
-    Budget.find({ groupId, categoryId: { $ne: null } }).populate('category'),
+  const [book, budgets, categories, users, byCategory, byUser, transfers] = await Promise.all([
+    limitBook(groupId),
+    Budget.find({ groupId, categoryId: { $ne: null } }, { categoryId: 1 }).lean(),
+    Category.find({ groupId }),
     User.find({ ...activeIn(groupId) }).sort({ name: 1 }),
     Expense.aggregate<{ _id: Types.ObjectId; spent: number }>([
       inMonth,
@@ -123,23 +140,37 @@ export async function getBudgetStatuses(groupId: Types.ObjectId, month: string):
   const spentByUser = new Map(byUser.map((r) => [r._id.toString(), r.spent]));
   const totalSpent = round2(byCategory.reduce((sum, r) => sum + r.spent, 0));
 
-  const items: BudgetStatus[] = [];
-  for (const b of budgets) {
-    if (!b.get('category') || !b.categoryId) continue; // skips a budget whose category no longer exists
-    const spent = round2(spentByCategory.get(b.categoryId.toString()) ?? 0);
-    items.push({
-      id: b.id,
-      category: (b.toJSON() as { category?: unknown }).category ?? null,
-      budget: b.amount,
-      spent,
-      percent: percentOf(spent, b.amount),
-      status: budgetLevel(spent, b.amount),
+  const budgetIds = new Map(budgets.map((b) => [b.categoryId!.toString(), b._id.toString()]));
+  const withBudget = new Set(book.categoriesIn(month));
+  const items: BudgetStatus[] = categories
+    .filter((c) => withBudget.has(c.id as string) && !excluded?.equals(c._id))
+    .map((c) => {
+      const id = c.id as string;
+      const budget = book.amountOf('category', id, month)!;
+      const spent = round2(spentByCategory.get(id) ?? 0);
+      return {
+        id: budgetIds.get(id) ?? id, // no stored budget: this month's own amount only
+        category: c.toJSON(),
+        budget,
+        normal: normalOf(book, 'category', id, month),
+        spent,
+        percent: percentOf(spent, budget),
+        status: budgetLevel(spent, budget),
+      };
     });
-  }
   // Highest usage first: the categories that need attention are at the top.
   items.sort((a, b) => b.percent - a.percent);
 
-  const members = users.map((u) => toMemberBudget(u, spentByUser.get(u.id) ?? 0, transfers));
+  const members = users.map((u) => toMemberBudget(personOf(u), book, month, spentByUser.get(u.id) ?? 0, transfers));
+  const gone = book.leftIn(month);
+  if (gone.length) {
+    const names = new Map((await User.find({ _id: { $in: gone.map((g) => g.id) } }, { name: 1 }).lean()).map((u) => [u._id.toString(), u.name]));
+    for (const { id, on } of gone) {
+      const user = { id, name: names.get(id) ?? FORMER_MEMBER, role: 'member' as const };
+      const row = toMemberBudget(user, book, month, spentByUser.get(id) ?? 0, transfers);
+      members.push({ ...row, normal: row.baseLimit, left: { on } }); // nothing comes after: no "Only <month>"
+    }
+  }
 
   // Overall spent = everything the group spent, including members without a limit (R15 AC3).
   // The limits as set: a transfer moves money inside the group, never the group's total (R98 AC3).
@@ -150,6 +181,7 @@ export async function getBudgetStatuses(groupId: Types.ObjectId, month: string):
         id: OVERALL_ID,
         category: null,
         budget: overallBudget,
+        normal: overallBudget,
         spent: totalSpent,
         percent: percentOf(totalSpent, overallBudget),
         status: budgetLevel(totalSpent, overallBudget),

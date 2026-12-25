@@ -4,14 +4,17 @@ import { groupIdOf } from '../middleware/auth';
 import { HttpError } from '../middleware/error-handler';
 import { Category } from '../models/category.model';
 import { EXPENSE_POPULATE, Expense } from '../models/expense.model';
-import { DEFAULT_REMIND_DAYS, REPEAT_MONTHS, Upcoming, type IUpcoming } from '../models/upcoming.model';
+import { DEFAULT_REMIND_DAYS, REPEAT_MONTHS, Upcoming, type IUpcoming, type Outcome } from '../models/upcoming.model';
 import { budgetAlertsAfterResponse } from '../services/budget-alerts';
+import { categoryNames, changesOf, factsOf, logChange, remindText, withFacts, type Facts } from '../services/changes';
 import { excludedCategoryOf } from '../services/counted';
 import { addMonthsClamped, parseIsoDate, toIsoDate } from '../services/date-utils';
 import { assertNotDuplicate } from '../services/duplicates';
+import { REPEAT_LABELS } from '../services/family-sheet';
 import { round2 } from '../services/money';
 import { assertSalaryEntered } from '../services/plan';
 import { entryToTick, regularMatcher } from '../services/regular-match';
+import { saveOnce } from '../services/save-once';
 import { finishDone, finishLeftovers, untick } from '../services/upcoming-done';
 import type { UpcomingBody, UpcomingDoneBody, UpcomingQuery } from '../validators/upcoming.schema';
 import { toExpenseFields } from './expense.controller';
@@ -22,6 +25,25 @@ import { openIn } from '../services/coming-up';
  * An expense is added only when the person marking it done asks for it (R87 AC2).
  */
 
+
+/** For the list of changes (v19.6, R104). */
+const RECORD = { area: 'regular', thing: 'upcoming' } as const;
+const OUTCOME_LABELS: Record<Outcome, string> = {
+  added: 'Added to expenses',
+  not_counted: 'Added, not counted',
+  not_added: 'Not added',
+  skipped: 'Skipped',
+  regular: 'Already in Regular',
+};
+const upcomingFacts = async (u: IUpcoming): Promise<Facts> => ({
+  amount: u.amount,
+  name: u.title,
+  dueDate: toIsoDate(u.dueDate),
+  category: (await categoryNames([u.categoryId]))(u.categoryId),
+  repeat: REPEAT_LABELS[u.repeat],
+  remind: remindText(u.remindDays),
+  note: u.note,
+});
 
 async function toFields(req: Request, body: UpcomingBody, existing?: IUpcoming) {
   const groupId = groupIdOf(req);
@@ -92,7 +114,8 @@ export async function listUpcoming(req: Request, res: Response): Promise<void> {
 
 /** POST /api/upcoming → 201 (R14 AC1). */
 export async function createUpcoming(req: Request, res: Response): Promise<void> {
-  const item = await Upcoming.create(await toFields(req, req.body as UpcomingBody));
+  const item = await saveOnce(req, Upcoming, await toFields(req, req.body as UpcomingBody)); // R103
+  await logChange(req, { ...RECORD, id: item._id, action: 'added', name: item.title, lines: factsOf(await upcomingFacts(item)) });
   await item.populate('category');
   res.status(201).json(item);
 }
@@ -107,6 +130,9 @@ export async function updateUpcoming(req: Request, res: Response): Promise<void>
     { returnDocument: 'after', runValidators: true },
   ).populate('category');
   if (!saved) throw alreadyDone();
+  const now = await upcomingFacts(saved);
+  const lines = changesOf(await upcomingFacts(item), now);
+  await logChange(req, { ...RECORD, action: 'changed', name: saved.title, lines: lines.length ? withFacts(lines, { dueDate: now.dueDate }) : [] });
   res.json(saved);
 }
 
@@ -115,6 +141,7 @@ export async function deleteUpcoming(req: Request, res: Response): Promise<void>
   const item = await findOpenOr409(req);
   const { matchedCount } = await Upcoming.updateOne({ _id: item._id, ...openIn(item.groupId) }, { $set: { deletedAt: new Date() } });
   if (!matchedCount) throw alreadyDone();
+  await logChange(req, { ...RECORD, action: 'deleted', name: item.title, lines: factsOf(await upcomingFacts(item)) });
   res.status(204).end();
 }
 
@@ -123,6 +150,7 @@ export async function restoreUpcoming(req: Request, res: Response): Promise<void
   const groupId = groupIdOf(req);
   const item = await Upcoming.findOne({ _id: req.params.id as string, groupId });
   if (!item) throw new HttpError(404, 'Upcoming item not found');
+  const wasDeleted = !!item.deletedAt;
   item.deletedAt = null;
   // Same rule as expenses: its category may have been deleted meanwhile → "Other".
   if (!(await Category.exists({ _id: item.categoryId, groupId }))) {
@@ -130,6 +158,7 @@ export async function restoreUpcoming(req: Request, res: Response): Promise<void
     if (other) item.categoryId = other._id;
   }
   await item.save();
+  if (wasDeleted) await logChange(req, { ...RECORD, action: 'restored', name: item.title, lines: factsOf(await upcomingFacts(item)) });
   await item.populate('category');
   res.json(item);
 }
@@ -227,6 +256,12 @@ export async function markUpcomingDone(req: Request, res: Response): Promise<voi
     throw err;
   });
 
+  await logChange(req, {
+    ...RECORD,
+    action: 'done',
+    name: item.title,
+    lines: factsOf({ amount: fields?.amount ?? item.amount, outcome: outcome && OUTCOME_LABELS[outcome], date: fields && toIsoDate(fields.date), paidBy: fields?.userId, dueDate: toIsoDate(item.dueDate) }),
+  });
   await Promise.all([item.populate('category'), next?.populate('category'), expense?.populate(EXPENSE_POPULATE)]);
   if (fields) budgetAlertsAfterResponse(res, fields.groupId, toIsoDate(fields.date).slice(0, 7)); // R28 AC4
   res.json({ done: item, next, expense });
@@ -280,5 +315,6 @@ export async function undoUpcomingDone(req: Request, res: Response): Promise<voi
   await untick(item);
   const open = await Upcoming.findOneAndUpdate(mine, REOPEN, { returnDocument: 'after' }).populate('category');
   if (!open) throw new HttpError(404, 'Nothing to undo');
+  await logChange(req, { ...RECORD, action: 'reopened', name: open.title, lines: factsOf({ amount: open.amount, dueDate: toIsoDate(open.dueDate) }) });
   res.json(open);
 }

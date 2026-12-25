@@ -12,6 +12,7 @@ import { User, type IUser, type UserDoc } from '../models/user.model';
 import { escapeRegex } from '../services/filter-builder';
 import { removeSubscriptionsOf } from '../services/push';
 import { createGroup } from '../services/group.service';
+import { keepLimitOf } from '../services/limits';
 import { ensureOwner } from '../services/owner';
 import { approveRequest, deleteGroupData, deleteMyAccount, groupExitPlan, rejectRequest, removeAccount, type GroupExitPlan } from '../services/account';
 import { accountDeletedNotice } from '../services/mail-templates';
@@ -213,6 +214,7 @@ export async function adminUpdateUser(req: Request, res: Response): Promise<void
 
   if (body.groupId !== undefined && body.groupId !== user.groupId?.toString()) {
     const group = await findGroupOr400(body.groupId);
+    await keepLimitOf(user); // v19.6 (R104 AC5): the old group's months stay as they were
     leftGroup = user.groupId;
     joined = true;
     user.groupId = group._id;
@@ -285,6 +287,7 @@ export async function rejectUser(req: Request, res: Response): Promise<void> {
 export async function disableUser(req: Request, res: Response): Promise<void> {
   const user = await findUserOr404(req);
   if (user.status !== 'disabled') {
+    await keepLimitOf(user); // v19.6 (R104 AC5)
     user.status = 'disabled';
     user.role = 'member'; // v17.6 (design §41.2): so an enable later never makes a second owner
     user.tokenVersion += 1;

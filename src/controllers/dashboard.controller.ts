@@ -194,7 +194,8 @@ export async function getDashboard(req: Request, res: Response): Promise<void> {
 
   const overBudget = [budgets.overall, ...budgets.items].filter((b) => b?.status === 'danger');
   // R15 AC6: members whose balance is below zero join the over-budget warning.
-  const overMembers = budgets.members.filter((m) => m.balance !== null && m.balance < 0);
+  // v19.6 (R104 AC5): only people who are still in the group.
+  const overMembers = budgets.members.filter((m) => m.balance !== null && m.balance < 0 && !m.left);
 
   res.json({
     month,

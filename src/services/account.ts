@@ -1,11 +1,13 @@
 import type { Types } from 'mongoose';
 import { Budget } from '../models/budget.model';
 import { Category } from '../models/category.model';
+import { Change } from '../models/change.model';
 import { EmailCode } from '../models/email-code.model';
 import { Expense } from '../models/expense.model';
 import { Feedback } from '../models/feedback.model';
 import { ExtraIncome } from '../models/extra-income.model';
 import { Group } from '../models/group.model';
+import { LimitMonth } from '../models/limit-month.model';
 import { MonthNote } from '../models/month-note.model';
 import { Notification } from '../models/notification.model';
 import { Passkey } from '../models/passkey.model';
@@ -21,6 +23,7 @@ import { Withdrawal } from '../models/withdrawal.model';
 import { EARLIEST_JOINED, ensureOwner } from './owner';
 import { groupNameOf, tellJoinAnswer } from './join-answer';
 import { removeSubscriptionsOf } from './push';
+import { keepLimitOf } from './limits';
 import { activeIn } from './members';
 
 /*
@@ -80,8 +83,10 @@ export async function groupExitPlan(user: UserDoc): Promise<GroupExitPlan> {
 const GROUP_DATA = [
   Budget,
   Category,
+  Change,
   Expense,
   ExtraIncome,
+  LimitMonth,
   MonthNote,
   RegularEntry,
   RegularItem,
@@ -145,6 +150,7 @@ export async function removeAccount(user: UserDoc): Promise<void> {
 export async function deleteMyAccount(user: UserDoc): Promise<void> {
   const plan = await planFor(user);
   if (plan.lastMember && user.groupId) await deleteGroupData(user.groupId);
+  else await keepLimitOf(user); // v19.6 (R104 AC5)
   await removeAccount(user);
   // v17.6 (R81 AC6): the same pick as the preview's nextOwner, plus "You're now the owner" on their devices.
   // After the account is gone, so a stop half-way is finished by the next ensureOwner call (approve, admin…).
@@ -168,6 +174,7 @@ export async function leaveGroup(user: UserDoc, reason: GroupExit['reason']): Pr
   if (plan.lastMember) {
     await deleteGroupData(groupId); // the whole group goes, people waiting are turned away (R80 AC1)
   } else {
+    await keepLimitOf(user); // v19.6 (R104 AC5)
     await MonthNote.deleteMany({ groupId, ownerId: user._id }); // private notes only, as an admin move (R13 AC8)
   }
   // v17.9 (R84 AC9, design §44.1): their Notifications list points into the old group — it goes.

@@ -1,6 +1,7 @@
 import type { Types } from 'mongoose';
 import { Budget } from '../models/budget.model';
 import { Category } from '../models/category.model';
+import { Change } from '../models/change.model';
 import { Expense, PAYMENT_METHOD_LABELS } from '../models/expense.model';
 import { MonthNote } from '../models/month-note.model';
 import { Notification, type NotificationKind } from '../models/notification.model';
@@ -12,8 +13,10 @@ import { Salary } from '../models/salary.model';
 import { SavingsGoal } from '../models/savings-goal.model';
 import { Upcoming, type Outcome, type Repeat } from '../models/upcoming.model';
 import { User, type UserRole, type UserStatus } from '../models/user.model';
+import { toViews, type ChangeView } from './changes';
 import { excludedCategoryOf } from './counted';
 import { addMonths, currentMonth, toIsoDate, todayIso } from './date-utils';
+import { limitBook, type LimitBook } from './limits';
 import { maskMobile } from './mask';
 import { nextDueMonth, round2 } from './plan';
 import { getSavings } from './savings';
@@ -43,14 +46,14 @@ export interface FamilySheet {
   tabs: SheetTab[];
 }
 
-const REPEAT_LABELS: Record<Repeat, string> = {
+export const REPEAT_LABELS: Record<Repeat, string> = {
   none: 'Once',
   monthly: 'Monthly',
   quarterly: 'Every 3 months',
   half_yearly: 'Every 6 months',
   yearly: 'Yearly',
 };
-const SOURCE_LABELS: Record<string, string> = { parents: 'Parents', bonus: 'Bonus', gift: 'Gift', other: 'Other' };
+export const SOURCE_LABELS: Record<string, string> = { parents: 'Parents', bonus: 'Bonus', gift: 'Gift', other: 'Other' };
 const inr = (n: number) =>
   `₹${n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
@@ -120,7 +123,7 @@ export async function groupTabs(
   }
 
   const me = forUser.user._id;
-  const [goal, budgets, privateNotes, members, passkeys, pushDevices, notifications, transfers, entries] = await Promise.all([
+  const [goal, budgets, privateNotes, members, passkeys, pushDevices, notifications, transfers, entries, book, changes] = await Promise.all([
     SavingsGoal.findOne({ groupId }).populate<{ updatedBy: { name: string } | null }>('updatedBy', 'name').lean(),
     Budget.find({ groupId }).lean(),
     // R82 AC2: the caller's OWN private notes only — never anyone else's.
@@ -133,6 +136,8 @@ export async function groupTabs(
     Notification.find({ userId: me }, { kind: 1, title: 1, body: 1, at: 1, readAt: 1 }).sort({ at: -1 }).lean(),
     allTransfers(groupId), // v19.0 (R98 AC9)
     RegularEntry.find({ groupId }).sort({ month: -1, name: 1 }).populate<{ paidBy: { name: string } | null }>('paidBy', 'name').lean(), // v19.2 (R100 AC8)
+    limitBook(groupId), // v19.6 (R104 AC13)
+    Change.find({ groupId }).sort({ at: -1, _id: -1 }).lean(),
   ]);
   return [
     expensesSheet,
@@ -141,6 +146,7 @@ export async function groupTabs(
     activity,
     savingsGoalsTab(goal),
     budgetsTab(budgets, catOf),
+    limitsByMonthTab(book, members, categories),
     transfersTab(transfers),
     regular,
     regularByMonthTab(entries),
@@ -151,6 +157,7 @@ export async function groupTabs(
     membersTab(members),
     myAccountTab(forUser.user, passkeys, pushDevices),
     notificationsTab(notifications),
+    changesTab(await toViews(changes)),
     exportAboutTab(group, forUser.appVersion),
   ];
 }
@@ -378,6 +385,33 @@ function budgetsTab(budgets: { categoryId: Types.ObjectId | null; amount: number
     headers: ['Category', 'Amount per month'],
     types: ['text', 'money'],
     rows: rows.map((r) => [r.name, r.amount]),
+  };
+}
+
+/** v19.6 (R104 AC13): every month that has its own amounts, up to this one; newest first, people before categories. */
+function limitsByMonthTab(book: LimitBook, members: { _id: Types.ObjectId; name: string; status: UserStatus }[], categories: { _id: Types.ObjectId; name: string }[]): SheetTab {
+  const names = new Map(members.map((m) => [m._id.toString(), m.name]));
+  const active = members.filter((m) => m.status === 'active').map((m) => m._id.toString());
+  const categoryName = new Map(categories.map((c) => [c._id.toString(), c.name]));
+  const rows: Cell[][] = [];
+  for (let month = currentMonth(); month >= (book.firstMonth ?? currentMonth()); month = addMonths(month, -1)) {
+    const people = [...new Set([...active, ...book.leftIn(month).map((l) => l.id)])];
+    for (const id of people) {
+      const amount = book.amountOf('member', id, month);
+      if (amount !== null) rows.push([month, 'Limit', names.get(id) ?? 'Former member', amount]);
+    }
+    for (const id of book.categoriesIn(month)) rows.push([month, 'Budget', categoryName.get(id) ?? '(No category)', book.amountOf('category', id, month)]);
+  }
+  return { name: 'Limits by month', headers: ['Month', 'Type', 'For', 'Amount'], types: ['month', 'text', 'text', 'money'], rows };
+}
+
+/** v19.6 (R104 AC13): the Changes list of the last 12 months, newest first. */
+function changesTab(changes: ChangeView[]): SheetTab {
+  return {
+    name: 'Changes',
+    headers: ['When', 'Who', 'What', 'Before', 'After', 'More'],
+    types: ['text', 'text', 'text', 'text', 'text', 'text'],
+    rows: changes.map((c) => [whenLabel(c.at), c.who, c.what, c.before ?? '', c.after ?? '', c.more]),
   };
 }
 

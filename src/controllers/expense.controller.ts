@@ -11,6 +11,7 @@ import { expenseSheet } from '../services/expense-sheet';
 import { fileSlug, toXlsx } from '../services/xlsx';
 import { buildExpenseFilter, escapeRegex } from '../services/filter-builder';
 import { budgetAlertsAfterResponse } from '../services/budget-alerts';
+import { categoryNames, changesOf, expenseFacts, logExpenses } from '../services/changes';
 import { assertNotDuplicate } from '../services/duplicates';
 import { assertSalaryEntered } from '../services/plan';
 import { excludedCategoryOf } from '../services/counted';
@@ -247,6 +248,7 @@ export async function createExpense(req: Request, res: Response): Promise<void> 
   await assertSalaryEntered(fields.groupId, fields.userId, fields.date); // R17 AC3: salary first
   if (!body.allowDuplicate) await assertNotDuplicate(fields); // R30: "Add anyway" sends allowDuplicate
   const expense = await Expense.create(fields);
+  if (fields.userId !== req.user!.id) await logExpenses(req, 'added', [expense], [], expense.userId); // R104 AC9
   await expense.populate(EXPENSE_POPULATE);
   budgetAlertsAfterResponse(res, fields.groupId, toIsoDate(fields.date).slice(0, 7)); // R28 AC4
   res.status(201).json(expense);
@@ -263,8 +265,12 @@ export async function updateExpense(req: Request, res: Response): Promise<void> 
   if (monthOf(fields.date) !== monthOf(expense.date) || fields.userId !== expense.userId.toString()) {
     await assertSalaryEntered(fields.groupId, fields.userId, fields.date);
   }
+  const nameOf = await categoryNames([expense.categoryId, fields.categoryId]);
+  const was = expenseFacts(expense, nameOf);
   expense.set(fields);
   await expense.save();
+  const changes = changesOf(was, expenseFacts(expense, nameOf));
+  if (changes.length) await logExpenses(req, 'changed', [expense], changes); // R104 AC9
   await expense.populate(EXPENSE_POPULATE);
   // R28 AC4: only the month the expense is in NOW can go up; the month it left can only go down.
   budgetAlertsAfterResponse(res, fields.groupId, monthOf(fields.date));
@@ -277,6 +283,7 @@ export async function deleteExpense(req: Request, res: Response): Promise<void> 
   await assertOwner(req, expense);
   expense.deletedAt = new Date();
   await expense.save();
+  await logExpenses(req, 'deleted', [expense]); // R104 AC9
   res.status(204).end();
 }
 
@@ -287,6 +294,7 @@ export async function restoreExpense(req: Request, res: Response): Promise<void>
   if (!expense) throw new HttpError(404, 'Expense not found');
   await assertOwner(req, expense);
 
+  const wasDeleted = !!expense.deletedAt;
   expense.deletedAt = null;
   // Its category may have been deleted while the expense was soft-deleted
   // (category delete only counts active expenses) → fall back to this group's "Other".
@@ -295,6 +303,7 @@ export async function restoreExpense(req: Request, res: Response): Promise<void>
     if (other) expense.categoryId = other._id;
   }
   await expense.save();
+  if (wasDeleted) await logExpenses(req, 'restored', [expense]); // R104 AC9
   await expense.populate(EXPENSE_POPULATE);
   budgetAlertsAfterResponse(res, groupId, toIsoDate(expense.date).slice(0, 7)); // R28 AC4
   res.json(expense);

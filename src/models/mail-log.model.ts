@@ -2,7 +2,7 @@ import { HydratedDocument, Schema, model } from 'mongoose';
 
 /**
  * Counters for the email limits (R61 AC2–AC3, design §27.2) — no message content. One document per (key, India day):
- * `all` = every email sent that day; `code:<hash of the address>` = codes sent to one address that day.
+ * `all` = every email sent that day; `sign-up` = sign-up codes (R102); `code:<hash of the address>` = codes sent to one address that day.
  * Kept a few days (TTL), then Mongo deletes them.
  */
 export interface IMailLog {

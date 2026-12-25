@@ -3,10 +3,12 @@ import { isValidObjectId } from 'mongoose';
 import { groupIdOf } from '../middleware/auth';
 import { HttpError } from '../middleware/error-handler';
 import { RegularItem, type IRegularItem } from '../models/regular-item.model';
+import { changesOf, factsOf, logChange, remindText, withFacts, type Facts } from '../services/changes';
 import { currentMonth } from '../services/date-utils';
 import { addMonths } from '../services/date-utils';
 import { ensureEntriesRange, nextDueMonth, planStartOf, syncCurrentEntry } from '../services/plan';
 import { round2 } from '../services/money';
+import { saveOnce } from '../services/save-once';
 import type { RegularItemBody } from '../validators/plan.schema';
 
 /* Regular item templates — R18, design §12.3–12.4. Every member may manage them (R18 AC5); group-scoped. */
@@ -15,6 +17,18 @@ import type { RegularItemBody } from '../validators/plan.schema';
 function withNextDue(item: { toJSON(): unknown } & Pick<IRegularItem, 'startMonth' | 'endMonth' | 'every'>) {
   return { ...(item.toJSON() as object), nextDue: nextDueMonth(item, currentMonth()) };
 }
+
+/** What the list of changes says about it (v19.6, R104). */
+const itemFacts = (i: IRegularItem): Facts => ({
+  amount: i.amount,
+  name: i.name,
+  every: i.every === 1 ? 'Every month' : i.every === 12 ? 'Every year' : `Every ${i.every} months`,
+  starts: i.startMonth,
+  ends: i.endMonth,
+  dueDay: i.dueDay ? String(i.dueDay) : undefined,
+  remind: !i.dueDay ? undefined : remindText(i.remindDays),
+  note: i.note,
+});
 
 const fieldsOf = (b: RegularItemBody) => ({
   name: b.name,
@@ -55,17 +69,16 @@ async function keepPast(item: InstanceType<typeof RegularItem>): Promise<void> {
  * closed months keep what they had.
  */
 export async function createRegularItem(req: Request, res: Response): Promise<void> {
-  const item = await RegularItem.create({
-    groupId: groupIdOf(req),
-    ...fieldsOf(req.body as RegularItemBody),
-    entriesFrom: currentMonth(),
-  });
+  const fields = { groupId: groupIdOf(req), ...fieldsOf(req.body as RegularItemBody), entriesFrom: currentMonth() };
+  const item = await saveOnce(req, RegularItem, fields, { ignore: ['entriesFrom'] }); // R103
+  await logChange(req, { id: item._id, area: 'regular', thing: 'regular', action: 'added', name: item.name, lines: factsOf(itemFacts(item)) });
   res.status(201).json(withNextDue(item));
 }
 
 /** PUT /api/regular-items/:id — current & future months follow; past and paid entries stay (R18 AC5). */
 export async function updateRegularItem(req: Request, res: Response): Promise<void> {
   const item = await findOr404(req);
+  const was = itemFacts(item);
   const before = { amount: item.amount, schedule: `${item.startMonth}/${item.every}/${item.endMonth}` };
   await keepPast(item);
   item.set(fieldsOf(req.body as RegularItemBody));
@@ -76,6 +89,8 @@ export async function updateRegularItem(req: Request, res: Response): Promise<vo
   }
   await item.save();
   await syncCurrentEntry(item, before.amount);
+  const lines = changesOf(was, itemFacts(item));
+  await logChange(req, { area: 'regular', thing: 'regular', action: 'changed', name: item.name, lines: lines.length ? withFacts(lines, { every: itemFacts(item).every }) : [] });
   res.json(withNextDue(item));
 }
 
@@ -86,5 +101,6 @@ export async function deleteRegularItem(req: Request, res: Response): Promise<vo
   item.deletedAt = new Date();
   await item.save();
   await syncCurrentEntry(item);
+  await logChange(req, { area: 'regular', thing: 'regular', action: 'deleted', name: item.name, lines: factsOf(itemFacts(item)) });
   res.status(204).end();
 }

@@ -19,6 +19,11 @@ import { claimDailySlot, sendMail } from './mailer';
  */
 export const RESEND_GAP_MS = 60_000;
 export const CODES_PER_ADDRESS_PER_DAY = 5;
+/**
+ * v19.4 (R102 AC1, design §61.1): sign-up codes get at most 40% of the day's emails (100 of 250). Anyone can ask for one without an
+ * account, so made-up sign-ups must not use up the emails people need to get into their account.
+ */
+const SIGN_UP_MAILS_PER_DAY = Math.floor(env.MAIL_DAILY_LIMIT * 0.4);
 
 const hashCode = (purpose: EmailCodePurpose, email: string, code: string): string =>
   createHmac('sha256', env.JWT_SECRET).update(`${purpose}:${email}:${code}`).digest('hex');
@@ -34,6 +39,7 @@ export const CODE_WRONG = "That code isn't right";
 export const CODE_USED_UP = 'Too many wrong codes — ask for a new one';
 export const RESEND_TOO_SOON = 'Wait a moment before asking for another code';
 export const TOO_MANY_CODES = 'Too many codes today — try again tomorrow';
+export const NO_MORE_SIGN_UPS = "We can't send more sign-up codes today. Please try again tomorrow.";
 
 export interface IssueOptions {
   userId?: Types.ObjectId | null;
@@ -43,7 +49,7 @@ export interface IssueOptions {
 
 /**
  * Creates (or replaces) the code for (purpose, email) and emails it. Throws 429 when asked again within 60 s or after
- * 5 codes to this address today, 503 when the app can't send email. The resend gap is checked first so a too-early
+ * 5 codes to this address today or when the day's sign-up codes are used up, 503 when the app can't send email. The resend gap is checked first so a too-early
  * resend doesn't use up one of the day's 5 codes.
  */
 export async function issueCode(purpose: EmailCodePurpose, email: string, options: IssueOptions = {}): Promise<void> {
@@ -54,6 +60,7 @@ export async function issueCode(purpose: EmailCodePurpose, email: string, option
     });
   }
   if (!(await claimDailySlot(addressKey(email), CODES_PER_ADDRESS_PER_DAY))) throw new HttpError(429, TOO_MANY_CODES);
+  if (purpose === 'register' && !(await claimDailySlot('sign-up', SIGN_UP_MAILS_PER_DAY))) throw new HttpError(429, NO_MORE_SIGN_UPS);
 
   const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
   const now = new Date();
@@ -84,28 +91,28 @@ export async function issueCode(purpose: EmailCodePurpose, email: string, option
 }
 
 /**
- * Checks a typed code. Right → the code is deleted (works once) and its document returned. Wrong → counts a try;
+ * Checks a typed code. Right → the code is deleted (works once) and its document returned. Wrong → the try stays counted;
  * the 5th wrong try uses the code up. `query` finds the pending code: by email, or by user for an email change.
+ * v19.4 (R102 AC6): the try is counted BEFORE comparing, in one conditional update, so many tries at the same moment
+ * can't get more than 5 comparisons (as the PIN, services/lockout.ts).
  */
 export async function checkCode(
   query: { purpose: EmailCodePurpose; email: string } | { purpose: EmailCodePurpose; userId: Types.ObjectId },
   code: string,
 ): Promise<EmailCodeDoc> {
-  const doc = await EmailCode.findOne(query);
   // The TTL monitor runs about once a minute, so an expired document may still be there.
-  if (!doc || doc.expiresAt.getTime() <= Date.now()) throw codeError(CODE_EXPIRED);
-  if (doc.attempts >= EMAIL_CODE_MAX_ATTEMPTS) throw codeError(CODE_USED_UP);
+  const live = { ...query, expiresAt: { $gt: new Date() } };
+  const doc = await EmailCode.findOneAndUpdate(
+    { ...live, attempts: { $lt: EMAIL_CODE_MAX_ATTEMPTS } },
+    { $inc: { attempts: 1 } },
+    { returnDocument: 'after' },
+  );
+  if (!doc) throw codeError((await EmailCode.exists(live)) ? CODE_USED_UP : CODE_EXPIRED);
 
   const given = Buffer.from(hashCode(doc.purpose, doc.email, code), 'hex');
   const stored = Buffer.from(doc.codeHash, 'hex');
   if (given.length !== stored.length || !timingSafeEqual(given, stored)) {
-    // Atomic: parallel wrong tries can't each see "4 so far" and slip past the limit.
-    const updated = await EmailCode.findOneAndUpdate(
-      { _id: doc._id, attempts: { $lt: EMAIL_CODE_MAX_ATTEMPTS } },
-      { $inc: { attempts: 1 } },
-      { returnDocument: 'after', projection: { attempts: 1 } },
-    ).lean();
-    throw codeError(!updated || updated.attempts >= EMAIL_CODE_MAX_ATTEMPTS ? CODE_USED_UP : CODE_WRONG);
+    throw codeError(doc.attempts >= EMAIL_CODE_MAX_ATTEMPTS ? CODE_USED_UP : CODE_WRONG);
   }
 
   // Delete = "used". If a parallel request already used it, deletedCount is 0 → treat as gone.

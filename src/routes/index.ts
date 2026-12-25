@@ -8,6 +8,7 @@ import { backupRouter } from './backup.routes';
 import { groupRouter } from './group.routes';
 import { notificationRouter } from './notification.routes';
 import { budgetRouter } from './budget.routes';
+import { changeRouter } from './change.routes';
 import { categoryRouter } from './category.routes';
 import { dashboardRouter } from './dashboard.routes';
 import { expenseRouter } from './expense.routes';
@@ -62,6 +63,7 @@ apiRouter.use('/categories', memberOnly, categoryRouter);
 apiRouter.use('/expenses', memberOnly, expenseRouter);
 apiRouter.use('/budgets', memberOnly, budgetRouter);
 apiRouter.use('/dashboard', memberOnly, dashboardRouter);
+apiRouter.use('/changes', memberOnly, changeRouter); // v19.6 (R104): who changed what
 apiRouter.use('/upcoming', memberOnly, upcomingRouter);
 apiRouter.use('/plan', memberOnly, planRouter);
 apiRouter.use('/regular-items', memberOnly, regularItemRouter);

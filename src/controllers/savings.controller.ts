@@ -2,12 +2,15 @@ import type { Request, Response } from 'express';
 import { type Types, isValidObjectId } from 'mongoose';
 import { groupIdOf } from '../middleware/auth';
 import { HttpError } from '../middleware/error-handler';
-import { ExtraIncome } from '../models/extra-income.model';
+import { ExtraIncome, type IExtraIncome } from '../models/extra-income.model';
 import { SavingsGoal } from '../models/savings-goal.model';
 import type { UserDoc } from '../models/user.model';
-import { Withdrawal } from '../models/withdrawal.model';
-import { currentMonth, parseIsoDate } from '../services/date-utils';
+import { Withdrawal, type IWithdrawal } from '../models/withdrawal.model';
+import { changesOf, factsOf, logChange, withFacts, type Facts } from '../services/changes';
+import { currentMonth, parseIsoDate, toIsoDate } from '../services/date-utils';
+import { SOURCE_LABELS } from '../services/family-sheet';
 import { monthLabel, planStartOf } from '../services/plan';
+import { saveOnce } from '../services/save-once';
 import { getSavings } from '../services/savings';
 import { round2 } from '../services/money';
 import type { ExtraIncomeBody, SavingsGoalBody, WithdrawalBody } from '../validators/plan.schema';
@@ -22,6 +25,11 @@ const inr = (n: number) =>
     minimumFractionDigits: Number.isInteger(n) ? 0 : 2,
     maximumFractionDigits: 2,
   }).format(n);
+
+/** What the list of changes says about each (v19.6, R104). */
+const goalFacts = (g: { name: string; target: number; targetMonth?: string | null }): Facts => ({ target: g.target, name: g.name, targetMonth: g.targetMonth });
+const withdrawalFacts = (w: IWithdrawal): Facts => ({ amount: w.amount, reason: w.reason, date: toIsoDate(w.date) });
+const incomeFacts = (e: IExtraIncome): Facts => ({ amount: e.amount, source: SOURCE_LABELS[e.source] ?? e.source, date: toIsoDate(e.date), note: e.note });
 
 /** R37: the group's one goal as the client sees it (no group id; who last changed it, by name). */
 async function goalOf(groupId: Types.ObjectId) {
@@ -64,21 +72,26 @@ export async function putSavingsGoal(req: Request, res: Response): Promise<void>
       throw new HttpError(400, message, { targetMonth: message });
     }
   }
-  await SavingsGoal.findOneAndUpdate(
+  const before = await SavingsGoal.findOneAndUpdate(
     { groupId },
     {
       $set: { name: body.name, target: round2(body.target), targetMonth: body.targetMonth, updatedBy: req.user!._id },
       $setOnInsert: { groupId },
     },
-    { upsert: true, runValidators: true },
+    { upsert: true, runValidators: true, returnDocument: 'before' },
   );
+  const now = goalFacts({ ...body, target: round2(body.target) });
+  const lines = before ? changesOf(goalFacts(before), now) : [];
+  if (!before) await logChange(req, { area: 'savings', thing: 'goal', action: 'set', lines: factsOf(now) });
+  else if (lines.length) await logChange(req, { area: 'savings', thing: 'goal', action: 'changed', lines: withFacts(lines, now) });
   res.json(await summary(groupId));
 }
 
 /** DELETE /api/savings/goal → 204; 404 when there is none. */
 export async function deleteSavingsGoal(req: Request, res: Response): Promise<void> {
-  const result = await SavingsGoal.deleteOne({ groupId: groupIdOf(req) });
-  if (!result.deletedCount) throw new HttpError(404, 'No savings goal set');
+  const goal = await SavingsGoal.findOneAndDelete({ groupId: groupIdOf(req) });
+  if (!goal) throw new HttpError(404, 'No savings goal set');
+  await logChange(req, { area: 'savings', thing: 'goal', action: 'deleted', lines: factsOf(goalFacts(goal)) });
   res.status(204).end();
 }
 
@@ -91,13 +104,16 @@ export async function createWithdrawal(req: Request, res: Response): Promise<voi
   const body = req.body as WithdrawalBody;
   const amount = round2(body.amount);
 
-  const { overall } = await getSavings(groupId);
-  if (amount > overall) {
+  // Only for a new one: a withdrawal that was saved already has lowered the savings itself.
+  const check = async () => {
+    const { overall } = await getSavings(groupId);
+    if (amount <= overall) return;
     const message = overall > 0 ? `Only ${inr(overall)} saved` : 'There are no savings to withdraw yet';
     throw new HttpError(409, message, { amount: message }, { code: 'NOT_ENOUGH_SAVINGS', overall });
-  }
+  };
 
-  await Withdrawal.create({ groupId, amount, date: parseIsoDate(body.date), reason: body.reason, userId: req.user!._id });
+  const saved = await saveOnce(req, Withdrawal, { groupId, amount, date: parseIsoDate(body.date), reason: body.reason, userId: req.user!._id }, { check });
+  await logChange(req, { id: saved._id, area: 'savings', thing: 'withdrawal', action: 'added', lines: factsOf(withdrawalFacts(saved)) });
   res.status(201).json(await summary(groupId));
 }
 
@@ -114,7 +130,7 @@ export async function createExtraIncome(req: Request, res: Response): Promise<vo
     throw new HttpError(400, message, { date: message });
   }
 
-  await ExtraIncome.create({
+  const saved = await saveOnce(req, ExtraIncome, {
     groupId,
     amount: round2(body.amount),
     date: parseIsoDate(body.date),
@@ -122,21 +138,24 @@ export async function createExtraIncome(req: Request, res: Response): Promise<vo
     note: body.note,
     userId: req.user!._id,
   });
+  await logChange(req, { id: saved._id, area: 'savings', thing: 'income', action: 'added', lines: factsOf(incomeFacts(saved)) });
   res.status(201).json(await summary(groupId));
 }
 
 /** DELETE /api/savings/extra-income/:id → 204 (hard delete after confirm; may make overall negative — R20 AC4). */
 export async function deleteExtraIncome(req: Request, res: Response): Promise<void> {
   const id = req.params.id as string;
-  const result = isValidObjectId(id) ? await ExtraIncome.deleteOne({ _id: id, groupId: groupIdOf(req) }) : null;
-  if (!result?.deletedCount) throw new HttpError(404, 'Extra income not found');
+  const gone = isValidObjectId(id) ? await ExtraIncome.findOneAndDelete({ _id: id, groupId: groupIdOf(req) }) : null;
+  if (!gone) throw new HttpError(404, 'Extra income not found');
+  await logChange(req, { area: 'savings', thing: 'income', action: 'deleted', lines: factsOf({ ...incomeFacts(gone), addedBy: String(gone.userId) }) });
   res.status(204).end();
 }
 
 /** DELETE /api/savings/withdrawals/:id → 204 (hard delete; the client confirms first). */
 export async function deleteWithdrawal(req: Request, res: Response): Promise<void> {
   const id = req.params.id as string;
-  const result = isValidObjectId(id) ? await Withdrawal.deleteOne({ _id: id, groupId: groupIdOf(req) }) : null;
-  if (!result?.deletedCount) throw new HttpError(404, 'Withdrawal not found');
+  const gone = isValidObjectId(id) ? await Withdrawal.findOneAndDelete({ _id: id, groupId: groupIdOf(req) }) : null;
+  if (!gone) throw new HttpError(404, 'Withdrawal not found');
+  await logChange(req, { area: 'savings', thing: 'withdrawal', action: 'deleted', lines: factsOf({ ...withdrawalFacts(gone), addedBy: String(gone.userId) }) });
   res.status(204).end();
 }

@@ -1,11 +1,12 @@
 import type { Request, Response } from 'express';
-import { isValidObjectId } from 'mongoose';
+import { Types, isValidObjectId } from 'mongoose';
 import { groupIdOf } from '../middleware/auth';
 import { HttpError } from '../middleware/error-handler';
 import { RegularEntry } from '../models/regular-entry.model';
 import { RegularItem } from '../models/regular-item.model';
 import { Salary } from '../models/salary.model';
 import { User } from '../models/user.model';
+import { changesOf, factsOf, logChange } from '../services/changes';
 import { addMonths, currentMonth } from '../services/date-utils';
 import { round2 } from '../services/money';
 import { isPlanMonth, isSalaryExpected, monthLabel, monthPlan, planStartOf, toEntryView } from '../services/plan';
@@ -67,11 +68,15 @@ export async function setSalary(req: Request, res: Response): Promise<void> {
   }
 
   // Upsert on the unique { groupId, month, userId } key: first save creates, later saves edit (R17 AC5).
-  await Salary.findOneAndUpdate(
+  const before = await Salary.findOneAndUpdate(
     { groupId, month, userId },
     { amount: round2(amount), updatedBy: req.user!.id },
-    { upsert: true, runValidators: true },
+    { upsert: true, runValidators: true, returnDocument: 'before' },
   );
+  // v19.6 (R104 AC10): that it changed, never the amount.
+  if (before?.amount !== round2(amount)) {
+    await logChange(req, { area: 'savings', thing: 'salary', action: before ? 'changed' : 'set', aboutId: new Types.ObjectId(userId), month, lines: [{ key: 'month', now: month }] });
+  }
   res.json(await monthPlan(groupId, month));
 }
 
@@ -87,6 +92,7 @@ export async function updateRegularEntry(req: Request, res: Response): Promise<v
   const entry = isValidObjectId(id) ? await RegularEntry.findOne({ _id: id, groupId }) : null;
   if (!entry) throw new HttpError(404, 'Regular entry not found');
 
+  const before = { amount: entry.amount, paid: !!entry.paidAt };
   if (amount !== undefined) entry.amount = round2(amount);
   if (paid === true && !entry.paidAt) {
     entry.paidAt = new Date();
@@ -96,6 +102,9 @@ export async function updateRegularEntry(req: Request, res: Response): Promise<v
     entry.paidBy = null;
   }
   await entry.save();
+  const row = { area: 'regular', thing: 'regularMonth', name: entry.name, month: entry.month } as const;
+  await logChange(req, { ...row, action: 'changed', lines: changesOf({ amount: before.amount }, { amount: entry.amount }) });
+  if (before.paid !== !!entry.paidAt) await logChange(req, { ...row, action: entry.paidAt ? 'paid' : 'unpaid', lines: factsOf({ amount: entry.amount, month: entry.month }) });
 
   const [item, payer] = await Promise.all([
     RegularItem.findById(entry.itemId, { every: 1, dueDay: 1 }).lean(),

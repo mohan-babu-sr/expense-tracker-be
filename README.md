@@ -40,7 +40,7 @@ Never commit `.env`, and use **different** secrets locally and on Render. `.env.
 | `VAPID_SUBJECT` | no | `https://` or `mailto:` address (default: the live site) |
 | `PUSH_CRON_KEY` | production | At least 32 characters. Protects `POST /api/push/daily` (`X-Cron-Key` header). |
 | `BREVO_API_KEY`, `MAIL_FROM_EMAIL` | production | Email codes. The sender must be verified in Brevo. Not set locally → codes are printed in the console. |
-| `MAIL_FROM_NAME`, `MAIL_DAILY_LIMIT` | no | Defaults: `Expense Tracker`, `250` emails a day |
+| `MAIL_FROM_NAME`, `MAIL_DAILY_LIMIT` | no | Defaults: `Expense Tracker`, `250` emails a day (at most 40% for sign-up codes) |
 | `ALERT_EMAIL` | no | Gets server error alerts, at most 5 a day. Not set → errors are only logged. |
 | `BACKUP_KEY` | no | At least 32 characters. Protects `/api/backup/*` (`X-Backup-Key` header). Not set → those addresses answer 404. |
 | `BACKUP_ENCRYPTION_KEY` | with `BACKUP_KEY` | 64 hex characters. Encrypts the full backup; without it the full backup answers 503. **Keep a copy in a password manager: no backup can be opened without it.** |
@@ -82,7 +82,8 @@ Every address starts with `/api`. Group data needs a signed-in, approved member,
 | `/categories` | Categories; deleting a used one moves its expenses (owner) |
 | `/expenses` | Add, change, delete, restore; filters, many at once, Excel export, suggestions |
 | `/upcoming` | Payments to come: mark done, undo, restore |
-| `/budgets` | Category budgets and monthly limits (only the owner changes them) |
+| `/budgets` | Category budgets and limits per month (only the owner changes them), transfers between members |
+| `/changes` | Who changed what in the group; read only |
 | `/dashboard` | Home: summary, `/insights`, `/running`, `/recap` |
 | `/plan`, `/regular-items`, `/savings` | Salaries, regular payments, month notes, extra income, withdrawals, goal |
 | `/notifications` | The bell's list, own rows only |

@@ -6,7 +6,8 @@ import { round2 } from './money';
 
 /* Transfers between members — v19.0, R98, design §57.1. */
 
-const FORMER_MEMBER = 'Former member';
+/** Name of someone whose account is gone (R80 AC2). */
+export const FORMER_MEMBER = 'Former member';
 
 /** One transfer as the API sends it. */
 export interface TransferRow {

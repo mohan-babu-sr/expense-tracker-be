@@ -34,11 +34,43 @@ function lockedError(until: Date): HttpError {
   });
 }
 
+const isLocked = (account: Pick<Lockable, 'lockedUntil'>): boolean => !!account.lockedUntil && account.lockedUntil > new Date();
+
+/** More rounds than a burst needs: every lost round means another try took a place, and the 5th place locks. */
+const MAX_CLAIM_ROUNDS = 25;
+
 /**
- * Checks a PIN / password with lockout (design §8.1). Throws:
+ * v19.3 (R101, design §60): takes one of the 5 places BEFORE the slow comparison, so tries sent at the same moment can't
+ * all be compared. The update only succeeds if count and lock are still what was read; otherwise it reads again. The 5th place
+ * sets the lock at once. Returns the lock as it stands after this try, null when the account is gone. Throws 423 when locked.
+ */
+async function claimTry(
+  model: LockableModel,
+  account: LockableAccount,
+): Promise<{ lockedUntil: Date | null; isLast: boolean } | null> {
+  let seen: Lockable | null = account;
+  for (let round = 0; round < MAX_CLAIM_ROUNDS && seen; round++) {
+    if (isLocked(seen)) throw lockedError(seen.lockedUntil!);
+    const isLast = (seen.failedAttempts ?? 0) + 1 >= MAX_FAILED_ATTEMPTS;
+    const { count, minutes } = nextLock(seen);
+    const until = new Date(Date.now() + minutes * 60_000);
+    const { modifiedCount } = await model.updateOne(
+      // `?? null` also matches old accounts without the field.
+      { _id: account._id, failedAttempts: seen.failedAttempts ?? null, lockedUntil: seen.lockedUntil ?? null },
+      isLast ? { $set: { failedAttempts: 0, lockedUntil: until, lockCount: count } } : { $inc: { failedAttempts: 1 } },
+    );
+    if (modifiedCount) return { lockedUntil: isLast ? until : (seen.lockedUntil ?? null), isLast };
+    seen = await model.findById(account._id, { failedAttempts: 1, lockedUntil: 1, lockCount: 1 }).lean<Lockable>();
+  }
+  if (!seen) return null;
+  throw new HttpError(429, 'Too many tries. Please wait a minute and try again.');
+}
+
+/**
+ * Checks a PIN / password with lockout (design §8.1, §60). Throws:
  * - 423 if the account is locked (before even comparing — so guessing stops completely),
- * - `wrongError()` if the account doesn't exist or the secret is wrong (counts a failed attempt),
- * - 423 when this failure reaches the limit.
+ * - `wrongError()` if the account doesn't exist or the secret is wrong (the try stays counted),
+ * - 423 when this wrong try was the 5th.
  * On success, resets the counter.
  */
 export async function verifySecretWithLockout(
@@ -48,26 +80,15 @@ export async function verifySecretWithLockout(
   hash: string | undefined,
   wrongError: () => HttpError,
 ): Promise<void> {
-  if (account?.lockedUntil && account.lockedUntil > new Date()) throw lockedError(account.lockedUntil);
+  const claimed = account && (await claimTry(model, account));
 
+  // Compared for an unknown account too, so the answer takes about as long.
   const ok = await compareSecret(plain, hash ?? DUMMY_HASH);
-  if (!account || !ok) {
-    if (account) {
-      // $inc is atomic, so parallel wrong attempts can't "lose" a count.
-      const updated = await model
-        .findByIdAndUpdate(account._id, { $inc: { failedAttempts: 1 } }, { returnDocument: 'after' })
-        .lean<Lockable>();
-      if (updated && updated.failedAttempts >= MAX_FAILED_ATTEMPTS) {
-        const { count, minutes } = nextLock(updated);
-        const until = new Date(Date.now() + minutes * 60_000);
-        await model.updateOne({ _id: account._id }, { $set: { failedAttempts: 0, lockedUntil: until, lockCount: count } });
-        throw lockedError(until);
-      }
-    }
-    throw wrongError();
-  }
+  if (!account || !claimed || !ok) throw claimed?.isLast ? lockedError(claimed.lockedUntil!) : wrongError();
 
-  if (account.failedAttempts > 0 || account.lockedUntil || account.lockCount) {
-    await model.updateOne({ _id: account._id }, { $set: { failedAttempts: 0, lockedUntil: null, lockCount: 0 } });
-  }
+  // Only if the lock is still the one this try saw or set: a lock from someone else's wrong tries meanwhile stays.
+  await model.updateOne(
+    { _id: account._id, lockedUntil: claimed.lockedUntil },
+    { $set: { failedAttempts: 0, lockedUntil: null, lockCount: 0 } },
+  );
 }

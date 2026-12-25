@@ -123,7 +123,7 @@ export async function getSavings(groupId: Types.ObjectId): Promise<Savings> {
       { $group: { _id: '$month', total: { $sum: '$amount' } } },
     ]),
     spentByMonth(groupId, start, now),
-    limitsTotalOf(groupId),
+    limitsTotalOf(groupId, now),
   ]);
   const salaryOf = new Map(salaryRows.map((r) => [r._id, r.total]));
   const regularOf = new Map(regularRows.map((r) => [r._id, r.total]));

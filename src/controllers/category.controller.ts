@@ -2,13 +2,14 @@ import type { Request, Response } from 'express';
 import type { Types } from 'mongoose';
 import { groupIdOf } from '../middleware/auth';
 import { HttpError } from '../middleware/error-handler';
-import { Budget } from '../models/budget.model';
 import { Category } from '../models/category.model';
 import { Expense } from '../models/expense.model';
 import { Group } from '../models/group.model';
 import { Upcoming } from '../models/upcoming.model';
 import type { CategoryBody, DeleteCategoryQuery } from '../validators/category.schema';
+import { logChange } from '../services/changes';
 import { forgetGroupSettings, groupSettingsOf } from '../services/group-settings';
+import { dropCategoryLimits } from '../services/limits';
 
 /* Every query is scoped to the caller's group (design §8.2) — each group has its own categories. */
 
@@ -84,12 +85,19 @@ async function checkCountChange(
   return wantNotCounted;
 }
 
+/** v19.6 (R104 AC9): the budget goes with it, and the list of changes says so. */
+async function dropBudget(req: Request, categoryId: Types.ObjectId, name: string): Promise<void> {
+  const amount = await dropCategoryLimits(groupIdOf(req), categoryId);
+  if (amount !== null) await logChange(req, { area: 'limits', thing: 'budget', action: 'removed', name, lines: [{ key: 'amount', now: amount }] });
+}
+
 /** Rule 5: point the group at the category (or clear it); a not-counted category can't keep a budget (R42 AC3). */
-async function applyCountChange(groupId: Types.ObjectId, categoryId: Types.ObjectId, notCounted: boolean | undefined) {
+async function applyCountChange(req: Request, { _id: categoryId, name }: Pick<CategoryDoc, '_id' | 'name'>, notCounted: boolean | undefined) {
+  const groupId = groupIdOf(req);
   if (notCounted === undefined) return;
   if (notCounted) {
     await Group.updateOne({ _id: groupId }, { notCountedCategoryId: categoryId });
-    await Budget.deleteOne({ groupId, categoryId });
+    await dropBudget(req, categoryId, name);
   } else {
     // Conditional, so a stale request can't clear a different category that was switched in meanwhile.
     await Group.updateOne({ _id: groupId, notCountedCategoryId: categoryId }, { notCountedCategoryId: null });
@@ -118,7 +126,7 @@ export async function createCategory(req: Request, res: Response): Promise<void>
   await ensureNameIsFree(groupId, body.name);
   const change = await checkCountChange(req, body, groupId, { id: null, name: body.name, isSystem: false });
   const category = await Category.create({ ...categoryFields(body), groupId });
-  await applyCountChange(groupId, category._id, change);
+  await applyCountChange(req, category, change);
   res.status(201).json(withNotCounted(category, change ? category.id : await notCountedIdOf(groupId)));
 }
 
@@ -130,7 +138,7 @@ export async function updateCategory(req: Request, res: Response): Promise<void>
   const change = await checkCountChange(req, body, category.groupId, category);
   category.set(categoryFields(body)); // no groupId in the body, so a category can't change group
   await category.save(); // save() (not findByIdAndUpdate) so nameLower is recalculated
-  await applyCountChange(category.groupId, category._id, change);
+  await applyCountChange(req, category, change);
   res.json(withNotCounted(category, await notCountedIdOf(category.groupId)));
 }
 
@@ -179,7 +187,7 @@ export async function deleteCategory(req: Request, res: Response): Promise<void>
   // R42 (design §21.3): deleting the not-counted category (possible only when it has no expenses) clears the mark.
   await Group.updateOne({ _id: category.groupId, notCountedCategoryId: category._id }, { notCountedCategoryId: null });
   forgetGroupSettings();
-  await Budget.deleteOne({ groupId: category.groupId, categoryId: category._id }); // its budget is meaningless now
+  await dropBudget(req, category._id, category.name); // its budget is meaningless now
   // Upcoming items don't block the delete (they are plans, not records) — they move to "Other" (R14) or the chosen one.
   const other = target ?? (await Category.findOne({ groupId: category.groupId, isSystem: true }));
   if (other) {

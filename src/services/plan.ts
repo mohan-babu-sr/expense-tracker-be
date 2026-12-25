@@ -8,6 +8,7 @@ import { User } from '../models/user.model';
 import { countedIn, excludedCategoryOf } from './counted';
 import { MONTH_NAMES, addMonths, currentMonth, dayOfMonth, monthRange, toIsoDate, todayIso } from './date-utils';
 import { groupSettingsOf } from './group-settings';
+import { limitBook, limitsTotalIn } from './limits';
 import { activeIn } from './members';
 import { round2 } from './money';
 
@@ -399,9 +400,10 @@ export async function spentByMonth(groupId: Types.ObjectId, from: string, to: st
   return new Map(rows.map((r) => [r._id, r.spent]));
 }
 
-export async function limitsTotalOf(groupId: Types.ObjectId): Promise<number> {
-  const users = await User.find({ ...activeIn(groupId) }, { monthlyLimit: 1 }).lean();
-  return round2(users.reduce((sum, u) => sum + (u.monthlyLimit ?? 0), 0));
+/** Σ of the limits members had in `month` (v19.6, R104 AC2). */
+export async function limitsTotalOf(groupId: Types.ObjectId, month: string): Promise<number> {
+  const [book, users] = await Promise.all([limitBook(groupId), User.find({ ...activeIn(groupId) }, { _id: 1 }).lean()]);
+  return limitsTotalIn(book, users.map((u) => u._id.toString()), month);
 }
 
 /** Everything the Plan page's Month tab needs for one month (`PlanMonth`, design §12.4). */
@@ -410,7 +412,7 @@ export async function monthPlan(groupId: Types.ObjectId, month: string): Promise
   const [salaries, regular, limitsTotal, spentMap] = await Promise.all([
     salarySection(groupId, month, start),
     regularSection(groupId, month, start),
-    limitsTotalOf(groupId),
+    limitsTotalOf(groupId, month),
     spentByMonth(groupId, month, month),
   ]);
   const regularTotal = round2(regular.reduce((sum, e) => sum + e.amount, 0));

@@ -1,6 +1,7 @@
 import type { Types } from 'mongoose';
 import { Category } from '../models/category.model';
 import { Expense } from '../models/expense.model';
+import { LimitMonth } from '../models/limit-month.model';
 import { RegularItem } from '../models/regular-item.model';
 import { SavingsGoal } from '../models/savings-goal.model';
 import { Budget } from '../models/budget.model';
@@ -275,7 +276,7 @@ export async function getRunningTotals(groupId: Types.ObjectId, month: string): 
         },
       },
     ]),
-    limitsTotalOf(groupId),
+    limitsTotalOf(groupId, month),
   ]);
   const byMonth = (m: string) => new Map(rows.filter((r) => r._id.m === m).map((r) => [r._id.d, r.amount]));
   const days = daysInMonth(month);
@@ -295,18 +296,19 @@ export async function getRunningTotals(groupId: Types.ObjectId, month: string): 
 /** GET /me/setup — R52 AC2. Steps 1, 2 are about me; 3–5 about the group; 6 (notifications) is checked on the device. */
 export async function getSetup(groupId: Types.ObjectId, userId: Types.ObjectId) {
   const month = todayIso().slice(0, 7);
-  const [salary, firstExpense, limitUser, budget, regular, goal] = await Promise.all([
+  const [salary, firstExpense, limitUser, budget, ownMonth, regular, goal] = await Promise.all([
     Salary.exists({ groupId, userId, month }),
     Expense.exists({ groupId, userId, deletedAt: null }),
     User.exists({ ...activeIn(groupId), monthlyLimit: { $gt: 0 } }),
     Budget.exists({ groupId }), // category budgets are set on the same Budgets page
+    LimitMonth.exists({ groupId, until: month, amount: { $ne: null } }), // v19.6: set for this month only
     RegularItem.exists({ groupId, deletedAt: null }),
     SavingsGoal.exists({ groupId }),
   ]);
   return {
     salary: !!salary,
     firstExpense: !!firstExpense,
-    limits: !!(limitUser || budget),
+    limits: !!(limitUser || budget || ownMonth),
     regular: !!regular,
     goal: !!goal,
   };

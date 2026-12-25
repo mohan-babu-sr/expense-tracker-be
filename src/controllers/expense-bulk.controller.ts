@@ -1,11 +1,12 @@
 import type { Request, Response } from 'express';
-import type { AnyBulkWriteOperation, Types } from 'mongoose';
+import { Types, type AnyBulkWriteOperation } from 'mongoose';
 import { groupIdOf } from '../middleware/auth';
 import { HttpError } from '../middleware/error-handler';
 import { Category } from '../models/category.model';
 import { Expense, type IExpense } from '../models/expense.model';
 import { User } from '../models/user.model';
 import { budgetAlertsAfterResponse } from '../services/budget-alerts';
+import { categoryNames, changesOf, expenseFacts, logExpenses } from '../services/changes';
 import { excludedCategoryOf } from '../services/counted';
 import { planStartOf } from '../services/plan';
 import { parseIsoDate, toIsoDate, todayIso } from '../services/date-utils';
@@ -80,6 +81,25 @@ function closedMonthEffects(
     .filter(([month, d]) => month < current && d !== 0)
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([month, d]) => ({ month, spendingDelta: d, savingsDelta: planStartMonth && month >= planStartMonth ? -d : 0 }));
+}
+
+/** v19.6 (R104 AC9): the ones that really changed. One: what it was and is. Many: what they all got, and which ones. */
+async function logMoves(req: Request, moves: Move[]): Promise<void> {
+  const nameOf = await categoryNames(moves.flatMap((m) => [m.doc.categoryId, ...(m.set.categoryId ? [m.set.categoryId] : [])]));
+  const changed = moves.flatMap(({ doc, set }) => {
+    const after = {
+      ...doc,
+      ...(set.categoryId && { categoryId: new Types.ObjectId(set.categoryId) }),
+      ...(set.date && { date: parseIsoDate(set.date) }),
+      ...(set.paymentMethod !== undefined && { paymentMethod: set.paymentMethod ?? undefined }),
+    };
+    const lines = changesOf(expenseFacts(doc, nameOf), expenseFacts(after, nameOf));
+    return lines.length ? [{ after, lines }] : [];
+  });
+  // The same new value on every one (an Undo gives each its own back: then only the list).
+  const same = (changed[0]?.lines ?? []).filter((l) => changed.every((c) => c.lines.some((x) => x.key === l.key && x.now === l.now)));
+  const lines = changed.length === 1 ? same : same.map(({ key, now }) => ({ key, now }));
+  await logExpenses(req, 'changed', changed.map((c) => c.after), lines);
 }
 
 /**
@@ -161,6 +181,7 @@ export async function bulkExpenses(req: Request, res: Response): Promise<void> {
       };
     });
     await Expense.bulkWrite(ops, { ordered: true });
+    await logMoves(req, moves);
     for (const month of months) budgetAlertsAfterResponse(res, groupId, month); // R28 AC4
     res.json({ count: moves.length, before: moves.map(({ doc, set }) => ({ id: String(doc._id), fields: earlierFields(doc, set) })) });
     return;
@@ -168,6 +189,7 @@ export async function bulkExpenses(req: Request, res: Response): Promise<void> {
 
   if (body.action === 'delete') {
     await Expense.updateMany({ _id: { $in: ids }, groupId, deletedAt: null }, { $set: { deletedAt: new Date() } });
+    await logExpenses(req, 'deleted', docs); // R104 AC9
     res.json({ count: moves.length });
     return;
   }
@@ -186,6 +208,7 @@ export async function bulkExpenses(req: Request, res: Response): Promise<void> {
     }),
     { ordered: true },
   );
+  await logExpenses(req, 'restored', docs); // R104 AC9
   for (const month of months) budgetAlertsAfterResponse(res, groupId, month); // R28 AC4
   res.json({ count: moves.length });
 }
