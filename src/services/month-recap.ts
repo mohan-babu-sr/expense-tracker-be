@@ -57,7 +57,7 @@ export async function monthRecap(groupId: Types.ObjectId, month: string): Promis
   const prevSpent = spentMap.get(prev) ?? 0;
   const topCategoryDoc = top ? await Category.findById(top._id, 'name').lean<{ name: string }>() : null;
   const budgetName = (b: { id: string; category: unknown }) =>
-    b.category ? ((b.category as { name?: string }).name ?? 'A category') + ' budget' : 'Overall budget';
+    b.category ? ((b.category as { name?: string }).name ?? 'A category') + ' budget' : 'Group limits';
 
   return {
     month,

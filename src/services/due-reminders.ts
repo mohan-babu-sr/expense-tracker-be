@@ -40,7 +40,7 @@ export interface DueItem {
 /** One source of reminders: its words, where a tap goes, and the start of its push-log keys. */
 export interface ReminderSource {
   prefix: string;
-  /** "3 payments coming up" */
+  /** "3 payments coming up", "1 payment overdue": the plural ends in s. */
   noun: string;
   /** Also the notification's tag: the same tag replaces yesterday's on the device. */
   kind: NotificationKind;
@@ -67,20 +67,29 @@ export function rupees(n: number): string {
   return `${n < 0 ? '-' : ''}₹${Math.abs(n).toLocaleString('en-IN', { minimumFractionDigits: digits, maximumFractionDigits: digits })}`;
 }
 
-/** One notification for all of a user's reminders of one source today (R28 AC3). Items arrive sorted by due date. */
-function reminderMessage(source: ReminderSource, items: DueItem[]): PushMessage {
-  const base = { url: source.url(items), tag: source.kind, kind: source.kind };
+/** Payments named in one notification; the rest are "+2 more". */
+const MAX_NAMED = 4;
+
+/**
+ * One notification for all of a user's reminders of one source today (R28 AC3). Items arrive sorted by due date.
+ * v20.4 (R112 AC5): `items` = every payment overdue or coming up now, because on the phone this one replaces the one before;
+ * `fresh` = the ones not told before: a tap opens the page of the first of them.
+ */
+function reminderMessage(source: ReminderSource, items: DueItem[], fresh: DueItem[]): PushMessage {
+  const base = { url: source.url(fresh), tag: source.kind, kind: source.kind };
   if (items.length === 1) {
     const [i] = items;
     return { ...base, title: `${i.title} — ${daysLeftWords(i.daysLeft)}`, body: `${rupees(i.amount)} · ${i.detail}` };
   }
   const total = round2(items.reduce((s, i) => s + i.amount, 0));
-  const shown = items.slice(0, 2).map((i) => `${i.title} (${daysLeftWords(i.daysLeft)})`);
-  if (items.length > 2) shown.push(`+${items.length - 2} more`);
-  const allOverdue = items.every((i) => i.daysLeft < 0);
+  const shown = items.slice(0, MAX_NAMED).map((i) => `${i.title} (${daysLeftWords(i.daysLeft)})`);
+  if (items.length > MAX_NAMED) shown.push(`+${items.length - MAX_NAMED} more`);
+  const overdue = items.filter((i) => i.daysLeft < 0).length;
+  const coming = items.length - overdue;
+  const count = (n: number) => `${n} ${n === 1 ? source.noun.slice(0, -1) : source.noun}`;
   return {
     ...base,
-    title: `${items.length} ${source.noun} ${allOverdue ? 'overdue' : 'coming up'}`,
+    title: !overdue ? `${count(coming)} coming up` : !coming ? `${count(overdue)} overdue` : `${count(overdue)} overdue, ${coming} coming up`,
     body: `${shown.join(', ')} · ${rupees(total)}`,
   };
 }
@@ -93,21 +102,26 @@ export interface ReminderResult {
   removed: number;
 }
 
-/** One member's reminders of one source: only what they haven't been told yet (push log claims, §16.2). Never throws. */
+/**
+ * One member's reminders of one source: sent only when there is something they haven't been told yet (push log claims, §16.2).
+ * Never throws.
+ */
 export async function remindOf(source: ReminderSource, user: UserDoc, items: DueItem[], dryRun: boolean): Promise<ReminderResult> {
   const result: ReminderResult = { message: null, sent: 0, failed: 0, removed: 0 };
   // Keep only what this user hasn't been told yet. Dry run: look, don't claim.
   const fresh: { item: DueItem; key: string }[] = [];
+  const open: DueItem[] = [];
   const giveBack = () => Promise.all(fresh.map((c) => unclaim(c.key)));
   try {
     for (const item of items) {
       const stage = stageOf(item.daysLeft, item.remindDays);
       if (!stage) continue;
+      open.push(item);
       const key = `${source.prefix}:${(user._id as Types.ObjectId).toString()}:${item.id}:${item.dueIso}:${stage}`;
       if (dryRun ? !(await PushLog.exists({ key })) : await claim(key)) fresh.push({ item, key });
     }
     if (!fresh.length) return result;
-    result.message = reminderMessage(source, fresh.map((c) => c.item));
+    result.message = reminderMessage(source, open, fresh.map((c) => c.item));
     if (dryRun) return result;
     const { sent, failed, removed } = await sendToUser(user._id, result.message);
     // Nobody got it but a device is still there → give the claims back so tomorrow retries (§16.2).

@@ -20,11 +20,15 @@ type Alert = { scope: string; level: Exclude<BudgetLevel, 'ok'>; message: PushMe
 
 const pct = (percent: number) => `${Math.floor(percent)}%`; // floor: never "80%" while still below the line
 
-function budgetMessage(name: string, level: Alert['level'], spent: number, budget: number, percent: number, tag: string): PushMessage {
-  const base = { url: '/budgets', tag, kind: 'budget' as const }; // v17.9 (R84): kept in the list as "budget"
+/** Always with the month (v20.4, R112 AC1): Budgets may be open on another one. */
+const budgetsOf = (month: string) => `/budgets?month=${month}`;
+
+/** `name` null = everybody's limits together (R112 AC6): a budget is for a category, a limit for a person. */
+function budgetMessage(month: string, name: string | null, level: Alert['level'], spent: number, budget: number, percent: number, tag: string): PushMessage {
+  const base = { url: budgetsOf(month), tag, kind: 'budget' as const }; // v17.9 (R84): kept in the list as "budget"
   return level === 'warning'
-    ? { ...base, title: `${name} budget at ${pct(percent)}`, body: `${rupees(spent)} of ${rupees(budget)} spent this month` }
-    : { ...base, title: `${name} budget exceeded`, body: `Over by ${rupees(spent - budget)} · ${rupees(spent)} of ${rupees(budget)}` };
+    ? { ...base, title: name ? `${name} budget at ${pct(percent)}` : `Your group has used ${pct(percent)} of its limits`, body: `${rupees(spent)} of ${rupees(budget)} spent this month` }
+    : { ...base, title: name ? `${name} budget exceeded` : 'Your group is over its limits', body: `Over by ${rupees(spent - budget)} · ${rupees(spent)} of ${rupees(budget)}` };
 }
 
 export async function checkBudgetAlerts(groupId: Types.ObjectId, month: string): Promise<void> {
@@ -45,14 +49,14 @@ export async function checkBudgetAlerts(groupId: Types.ObjectId, month: string):
     alerts.push({
       scope: `cat:${category.id}`,
       level: item.status,
-      message: budgetMessage(category.name ?? 'Category', item.status, item.spent, item.budget, item.percent, `budget-${category.id}`),
+      message: budgetMessage(month, category.name ?? 'Category', item.status, item.spent, item.budget, item.percent, `budget-${category.id}`),
     });
   }
   if (overall && overall.status !== 'ok') {
     alerts.push({
       scope: 'overall',
       level: overall.status,
-      message: budgetMessage('Overall', overall.status, overall.spent, overall.budget, overall.percent, 'budget-overall'),
+      message: budgetMessage(month, null, overall.status, overall.spent, overall.budget, overall.percent, 'budget-overall'),
     });
   }
   // Own monthly limit (R15) → only that member.
@@ -61,8 +65,8 @@ export async function checkBudgetAlerts(groupId: Types.ObjectId, month: string):
     if (row.limit <= 0 && row.spent === 0) continue; // v19.2 (R100 AC9): gave the limit away (R98) and spent nothing
     const message: PushMessage =
       row.status === 'warning'
-        ? { url: '/budgets', tag: 'budget-me', kind: 'limit', title: `You've used ${pct(row.percent)} of your monthly limit`, body: `${rupees(row.balance!)} left of ${rupees(row.limit)}` }
-        : { url: '/budgets', tag: 'budget-me', kind: 'limit', title: "You're over your monthly limit", body: `Over by ${rupees(-row.balance!)} · limit ${rupees(row.limit)}` };
+        ? { url: budgetsOf(month), tag: 'budget-me', kind: 'limit', title: `You've used ${pct(row.percent)} of your monthly limit`, body: `${rupees(row.balance!)} left of ${rupees(row.limit)}` }
+        : { url: budgetsOf(month), tag: 'budget-me', kind: 'limit', title: "You're over your monthly limit", body: `Over by ${rupees(-row.balance!)} · limit ${rupees(row.limit)}` };
     alerts.push({ scope: 'me', level: row.status, message, onlyFor: row.user.id });
   }
 

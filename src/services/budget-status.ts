@@ -47,6 +47,8 @@ export interface BudgetStatuses {
   overall: BudgetStatus | null;
   members: MemberBudget[];
   items: BudgetStatus[];
+  /** Everything counted this month, also in categories without a budget such as Other (v20.4, R112 AC7). */
+  totalSpent: number;
   /** The month's transfers between members, newest first (v19.0, R98 AC6). */
   transfers: TransferRow[];
 }
@@ -188,5 +190,5 @@ export async function getBudgetStatuses(groupId: Types.ObjectId, month: string):
       }
     : null;
 
-  return { overall, members, items, transfers };
+  return { overall, members, items, totalSpent, transfers };
 }
