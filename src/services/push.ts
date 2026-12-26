@@ -1,7 +1,7 @@
 import { appendFileSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import type { Types } from 'mongoose';
-import webpush, { WebPushError } from 'web-push';
+import * as webpush from 'web-push'; // an ES module without a default export since 4.0 (v20.2, design §69.3)
 import { env } from '../config/env';
 import { Notification, type NotificationKind } from '../models/notification.model';
 import { PushLog } from '../models/push-log.model';
@@ -107,7 +107,7 @@ async function keepInList(userId: Types.ObjectId, message: PushMessage): Promise
 
 /** True when the push service says this subscription no longer exists (app uninstalled, permission revoked…). */
 function isGone(err: unknown): boolean {
-  return err instanceof WebPushError && (err.statusCode === 404 || err.statusCode === 410);
+  return err instanceof webpush.WebPushError && (err.statusCode === 404 || err.statusCode === 410);
 }
 
 /** Sends to one device. Gone → the subscription is deleted (R28 AC8). Never logs the endpoint (a capability URL). */
@@ -129,7 +129,7 @@ async function sendToSubscription(sub: PushSubscriptionDoc, payload: string): Pr
       await PushSubscription.deleteOne({ _id: sub._id });
       return 'removed';
     }
-    const status = err instanceof WebPushError ? err.statusCode : undefined;
+    const status = err instanceof webpush.WebPushError ? err.statusCode : undefined;
     console.error(`Push to subscription ${sub.id} failed (status ${status ?? 'n/a'}):`, (err as Error).message);
     return 'failed';
   }

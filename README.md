@@ -9,7 +9,8 @@ Zod checks every request. Sessions are signed cookies (JWT). Passkeys use Simple
 
 ## Getting started
 
-Requires Node 20.19 or newer and a MongoDB Atlas cluster.
+Requires Node 24 (`nvm use 24.24.0`) and a MongoDB Atlas cluster. Render reads the version from `engines` in `package.json`; a `NODE_VERSION`
+variable in Render's Environment would win over it. On Node older than 20.19 the server doesn't start (`web-push` 4 is an ES module).
 
 ```bash
 npm install
