@@ -83,6 +83,8 @@ export type ExpenseExportBody = z.infer<typeof expenseExportSchema>;
 /** GET /expenses/merchants?q= (R1 AC1a). Empty q → most-used merchants. */
 export const merchantQuerySchema = z.object({
   q: z.string().trim().max(50).optional(),
+  /** v23.0 (R115 AC8): `category` = each shop with the category of its latest expense. */
+  with: z.literal('category').optional(),
 });
 export type MerchantQuery = z.infer<typeof merchantQuerySchema>;
 

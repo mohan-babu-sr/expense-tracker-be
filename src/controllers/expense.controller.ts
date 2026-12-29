@@ -167,20 +167,22 @@ export async function listExpenses(req: Request, res: Response): Promise<void> {
  * GET /api/expenses/merchants?q=sw → ["Swiggy"] (R1 AC1a) — from this group's expenses only.
  * Distinct, case-insensitive prefix match, max 10, most-used first.
  * "Swiggy" and "swiggy" count as one merchant; the most recently used spelling is returned.
+ * v23.0 (R115 AC8, design §74.1): `&with=category` → [{ name, categoryId }], the category of the latest expense there.
+ * Without it the plain names, for apps not updated yet.
  */
 export async function listMerchants(req: Request, res: Response): Promise<void> {
-  const { q } = req.query as MerchantQuery;
+  const { q, with: extra } = req.query as MerchantQuery;
   const merchantMatch = q ? new RegExp(`^${escapeRegex(q)}`, 'i') : { $nin: [null, ''] };
 
-  const rows = await Expense.aggregate<{ name: string }>([
+  const rows = await Expense.aggregate<{ name: string; categoryId: Types.ObjectId }>([
     { $match: { groupId: groupIdOf(req), deletedAt: null, merchant: merchantMatch } },
-    { $sort: { date: -1, _id: -1 } }, // so $first below = latest spelling
-    { $group: { _id: { $toLower: '$merchant' }, name: { $first: '$merchant' }, uses: { $sum: 1 } } },
+    { $sort: { date: -1, _id: -1 } }, // so $first below = latest spelling and category
+    { $group: { _id: { $toLower: '$merchant' }, name: { $first: '$merchant' }, categoryId: { $first: '$categoryId' }, uses: { $sum: 1 } } },
     { $sort: { uses: -1, _id: 1 } },
     { $limit: 10 },
-    { $project: { _id: 0, name: 1 } },
+    { $project: { _id: 0, name: 1, categoryId: 1 } },
   ]);
-  res.json(rows.map((r) => r.name));
+  res.json(extra ? rows : rows.map((r) => r.name));
 }
 
 /** R54 AC1 / R53 AC1: "most used" looks back this far, and the Recent row holds this many. */
