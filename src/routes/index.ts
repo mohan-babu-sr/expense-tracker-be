@@ -12,6 +12,7 @@ import { changeRouter } from './change.routes';
 import { categoryRouter } from './category.routes';
 import { dashboardRouter } from './dashboard.routes';
 import { expenseRouter } from './expense.routes';
+import { labelRouter } from './label.routes';
 import { planRouter, regularItemRouter, savingsRouter } from './plan.routes';
 import { pushRouter } from './push.routes';
 import { upcomingRouter } from './upcoming.routes';
@@ -60,6 +61,7 @@ apiRouter.use('/admin', adminRouter); // own guards inside (admin only, password
 const memberOnly = [requireAuth, requireMember];
 apiRouter.use('/groups', memberOnly, groupRouter);
 apiRouter.use('/categories', memberOnly, categoryRouter);
+apiRouter.use('/labels', memberOnly, labelRouter); // v22.0 (R114)
 apiRouter.use('/expenses', memberOnly, expenseRouter);
 apiRouter.use('/budgets', memberOnly, budgetRouter);
 apiRouter.use('/dashboard', memberOnly, dashboardRouter);

@@ -7,6 +7,7 @@ import { PAYMENT_METHOD_LABELS, type IExpense } from '../models/expense.model';
 import { User } from '../models/user.model';
 import { alert } from './alerts';
 import { MONTH_NAMES, currentMonth, toIsoDate } from './date-utils';
+import { labelNames } from './labels';
 import { FORMER_MEMBER } from './transfers';
 
 /*
@@ -48,7 +49,7 @@ export const withFacts = (changes: ChangeLine[], now: Facts): ChangeLine[] => [.
 /** "3 days before" / "Off". */
 export const remindText = (days: number | undefined) => (days ? `${days} ${days === 1 ? 'day' : 'days'} before` : 'Off');
 
-type ExpenseLike = Pick<IExpense, 'amount' | 'date' | 'categoryId' | 'userId' | 'merchant' | 'note' | 'paymentMethod'>;
+type ExpenseLike = Pick<IExpense, 'amount' | 'date' | 'categoryId' | 'userId' | 'merchant' | 'note' | 'paymentMethod' | 'labelIds'>;
 
 /** Names of the categories these expenses have. */
 export async function categoryNames(ids: Iterable<unknown>): Promise<(id: unknown) => string> {
@@ -74,7 +75,7 @@ export async function logExpenses(req: Request, action: ChangeAction, docs: (Exp
   const base = { area: 'expenses', thing: 'expense', action, aboutId } as const;
   const id = action === 'added' ? docs[0]!._id : undefined;
   if (docs.length === 1) {
-    await logChange(req, { ...base, id, lines: withFacts(lines, expenseFacts(docs[0]!, nameOf)) });
+    await logChange(req, { ...base, id, lines: withFacts(lines, { ...expenseFacts(docs[0]!, nameOf), labels: (await labelNames(docs))(docs[0]!) }) });
     return;
   }
   const items = docs.map((d) => ({ name: d.merchant || nameOf(d.categoryId), date: toIsoDate(d.date), amount: d.amount }));
@@ -107,7 +108,7 @@ const LABELS: Record<LineKey, string> = {
   amount: 'Amount', date: 'Date', dueDate: 'Due date', paidBy: 'Paid by', from: 'From', to: 'To', addedBy: 'Added by',
   shop: 'Shop', category: 'Category', payment: 'Payment method', note: 'Note', reason: 'For', source: 'From', name: 'Name',
   target: 'Target', targetMonth: 'Target month', every: 'Repeats', starts: 'Starts', ends: 'Ends', dueDay: 'Due day', remind: 'Reminder',
-  repeat: 'Repeats', outcome: 'Expense', month: 'Month',
+  repeat: 'Repeats', outcome: 'Expense', month: 'Month', labels: 'Labels', firstDay: 'First day', lastDay: 'Last day',
 };
 
 const inr = (n: number) =>
@@ -122,7 +123,7 @@ function valueText(key: LineKey, value: LineValue, nameOf: (id: string) => strin
   if (value === null || value === '') return 'None';
   if (PEOPLE.includes(key)) return nameOf(String(value));
   if (MONEY.includes(key)) return inr(Number(value));
-  if (key === 'date' || key === 'dueDate') return dayText(String(value));
+  if (key === 'date' || key === 'dueDate' || key === 'firstDay' || key === 'lastDay') return dayText(String(value));
   if (key === 'month' || key === 'targetMonth' || key === 'starts' || key === 'ends') return monthText(String(value));
   return String(value);
 }
@@ -160,8 +161,11 @@ function whatText(c: IChange, me: string, nameOf: (id: string) => string): strin
     case 'upcoming':
       if (c.action === 'done') return `marked ${c.name} as done`;
       return c.action === 'reopened' ? `opened ${c.name} again` : `${verb} the upcoming payment ${c.name}`;
+    case 'trip':
+      return `${verb} the trip ${c.name}`;
     default: {
       const n = c.items?.length ?? 1;
+      if (n === 1 && c.action === 'changed' && about && about !== by) return `changed ${whose} expense`; // R114 AC16: only its labels
       const words = `${verb} ${n === 1 ? 'an expense' : `${n} expenses`}`;
       return c.action === 'added' && about ? `${words} for ${about === me ? 'you' : nameOf(about)}` : words;
     }

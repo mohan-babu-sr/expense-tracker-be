@@ -11,6 +11,7 @@ import { excludedCategoryOf } from '../services/counted';
 import { planStartOf } from '../services/plan';
 import { parseIsoDate, toIsoDate, todayIso } from '../services/date-utils';
 import { round2 } from '../services/money';
+import { tripAlertsAfterResponse } from '../services/trip-alerts';
 import { isSalaryMissing } from '../services/plan';
 import type { ExpenseBulkBody, ExpenseBulkFields } from '../validators/expense.schema';
 
@@ -183,6 +184,7 @@ export async function bulkExpenses(req: Request, res: Response): Promise<void> {
     await Expense.bulkWrite(ops, { ordered: true });
     await logMoves(req, moves);
     for (const month of months) budgetAlertsAfterResponse(res, groupId, month); // R28 AC4
+    tripAlertsAfterResponse(res, groupId, docs); // R114 AC12: out of the not-counted category, the trip's total goes up
     res.json({ count: moves.length, before: moves.map(({ doc, set }) => ({ id: String(doc._id), fields: earlierFields(doc, set) })) });
     return;
   }
@@ -210,5 +212,6 @@ export async function bulkExpenses(req: Request, res: Response): Promise<void> {
   );
   await logExpenses(req, 'restored', docs); // R104 AC9
   for (const month of months) budgetAlertsAfterResponse(res, groupId, month); // R28 AC4
+  tripAlertsAfterResponse(res, groupId, docs); // R114 AC12
   res.json({ count: moves.length });
 }

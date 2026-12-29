@@ -1,5 +1,5 @@
 import type { Request, Response } from 'express';
-import type { Types } from 'mongoose';
+import { Types, type HydratedDocument } from 'mongoose';
 import { groupIdOf } from '../middleware/auth';
 import { HttpError } from '../middleware/error-handler';
 import { Category } from '../models/category.model';
@@ -25,6 +25,8 @@ import type {
   MerchantQuery,
 } from '../validators/expense.schema';
 import { activeIn } from '../services/members';
+import { tripAlertsAfterResponse } from '../services/trip-alerts';
+import { assertLabels, hideDeletedLabels, labelNames, labelsInUse, labelsToStore } from '../services/labels';
 
 /*
  * Every query in this file includes `groupId` (design §8.2 scoping rule): an id from another group behaves
@@ -51,6 +53,8 @@ export async function toExpenseFields(req: Request, body: ExpenseBody, existing?
     throw new HttpError(400, 'Validation failed', { userId: 'Not a member of this group' });
   }
 
+  if (body.labelIds) await assertLabels(groupId, body.labelIds);
+
   return {
     groupId,
     amount: round2(body.amount),
@@ -60,6 +64,8 @@ export async function toExpenseFields(req: Request, body: ExpenseBody, existing?
     note: body.note,
     paymentMethod: body.paymentMethod,
     userId,
+    // Not in the body → not in the fields, so PUT leaves the labels alone (R114 AC15).
+    ...(body.labelIds && { labelIds: await labelsToStore(groupId, body.labelIds, existing) }),
   };
 }
 
@@ -88,12 +94,25 @@ async function assertOwner(req: Request, expense: IExpense): Promise<void> {
   );
 }
 
+/** R114 AC6: a label that was deleted, or isn't this group's, finds nothing. */
+async function hasDeletedLabel(labelId: string | undefined, groupId: Types.ObjectId): Promise<boolean> {
+  return !!labelId && !(await labelsInUse(groupId, [labelId])).size;
+}
+
+/** The answer: category, member, and only labels in use. */
+async function sendExpense(res: Response, expense: HydratedDocument<IExpense>, status = 200): Promise<void> {
+  await expense.populate(EXPENSE_POPULATE);
+  await hideDeletedLabels(expense.groupId, [expense]);
+  res.status(status).json(expense);
+}
+
 /** GET /api/expenses — filters + pagination, newest first, category + user populated (R2, R6, NFR1). */
 export async function listExpenses(req: Request, res: Response): Promise<void> {
   const query = req.query as unknown as ExpenseListQuery;
   const excluded = await excludedCategoryOf(groupIdOf(req));
   const { filter } = buildExpenseFilter(query, groupIdOf(req), excluded);
   const { page, pageSize } = query;
+  if (await hasDeletedLabel(query.labelId, groupIdOf(req))) filter.labelIds = new Types.ObjectId();
 
   // R42 AC4/AC7 (design §21.2): totals are counted-only; the not-counted part is summed separately.
   // With nothing excluded, `$eq` with null never matches (every expense has a category) → all counted.
@@ -119,6 +138,8 @@ export async function listExpenses(req: Request, res: Response): Promise<void> {
       },
     ]),
   ]);
+
+  await hideDeletedLabels(groupIdOf(req), items);
 
   // R34 AC2 (design §19.3): whole-day totals for the days on this page — also the day's expenses on the next
   // page — with the same filter. `$and` so the date list can't replace a date range already in the filter.
@@ -221,11 +242,14 @@ export async function exportExpenses(req: Request, res: Response): Promise<void>
   const groupId = groupIdOf(req);
   const excluded = await excludedCategoryOf(groupId);
   const { filter, from, to } = buildExpenseFilter(body, groupId, excluded);
+  if (await hasDeletedLabel(body.labelId, groupId)) filter.labelIds = new Types.ObjectId();
   if (body.exceptIds?.length) filter._id = { $nin: body.exceptIds };
   const chosen = body.ids ? { groupId, deletedAt: null, _id: { $in: body.ids } } : null; // ticked → the filter doesn't matter
 
   const group = await Group.findById(groupId, 'name').lean();
-  const sheet = await expenseSheet(chosen ?? filter, chosen ? null : { from, to }, excluded, group?.name ?? '');
+  // One label over all dates: from its first to its last expense, as with ticked ones.
+  const period = chosen || (!from && !to) ? null : { from, to };
+  const sheet = await expenseSheet(chosen ?? filter, period, excluded, group?.name ?? '');
   if (!sheet) throw new HttpError(404, 'There is nothing to export');
 
   const name = `expense-tracker-${fileSlug(group?.name ?? '')}-expenses-${sheet.filePart}.xlsx`;
@@ -237,9 +261,7 @@ export async function exportExpenses(req: Request, res: Response): Promise<void>
 
 /** GET /api/expenses/:id (R3). */
 export async function getExpense(req: Request, res: Response): Promise<void> {
-  const expense = await findActiveOr404(req);
-  await expense.populate(EXPENSE_POPULATE);
-  res.json(expense);
+  await sendExpense(res, await findActiveOr404(req));
 }
 
 /** POST /api/expenses → 201 (R1). */
@@ -251,9 +273,9 @@ export async function createExpense(req: Request, res: Response): Promise<void> 
   const expense = await Expense.create(fields);
   if (fields.userId !== req.user!.id) await logExpenses(req, 'added', [expense], [], expense.userId); // R104 AC9
   tellInYourName(req, res, 'added', [expense]); // R105 AC4
-  await expense.populate(EXPENSE_POPULATE);
   budgetAlertsAfterResponse(res, fields.groupId, toIsoDate(fields.date).slice(0, 7)); // R28 AC4
-  res.status(201).json(expense);
+  tripAlertsAfterResponse(res, fields.groupId, [expense]); // R114 AC12
+  await sendExpense(res, expense, 201);
 }
 
 /** PUT /api/expenses/:id — full replace, same body as POST (R3). */
@@ -268,17 +290,19 @@ export async function updateExpense(req: Request, res: Response): Promise<void> 
     await assertSalaryEntered(fields.groupId, fields.userId, fields.date);
   }
   const nameOf = await categoryNames([expense.categoryId, fields.categoryId]);
-  const was = expenseFacts(expense, nameOf);
+  const labelsBefore = expense.labelIds;
+  const facts = expenseFacts(expense, nameOf);
   const moved = fields.userId !== expense.userId.toString();
   expense.set(fields);
   await expense.save();
-  const changes = changesOf(was, expenseFacts(expense, nameOf));
+  const namesOf = await labelNames([expense, { labelIds: labelsBefore }]);
+  const changes = changesOf({ ...facts, labels: namesOf({ labelIds: labelsBefore }) }, { ...expenseFacts(expense, nameOf), labels: namesOf(expense) });
   if (changes.length) await logExpenses(req, 'changed', [expense], changes); // R104 AC9
   if (moved) tellInYourName(req, res, 'moved', [expense]); // R105 AC4
-  await expense.populate(EXPENSE_POPULATE);
   // R28 AC4: only the month the expense is in NOW can go up; the month it left can only go down.
   budgetAlertsAfterResponse(res, fields.groupId, monthOf(fields.date));
-  res.json(expense);
+  tripAlertsAfterResponse(res, fields.groupId, [expense]); // R114 AC12
+  await sendExpense(res, expense);
 }
 
 /** DELETE /api/expenses/:id → 204. Soft delete: sets deletedAt so Undo can restore (R4). */
@@ -308,7 +332,7 @@ export async function restoreExpense(req: Request, res: Response): Promise<void>
   }
   await expense.save();
   if (wasDeleted) await logExpenses(req, 'restored', [expense]); // R104 AC9
-  await expense.populate(EXPENSE_POPULATE);
   budgetAlertsAfterResponse(res, groupId, toIsoDate(expense.date).slice(0, 7)); // R28 AC4
-  res.json(expense);
+  tripAlertsAfterResponse(res, groupId, [expense]); // R114 AC12
+  await sendExpense(res, expense);
 }

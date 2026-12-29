@@ -46,7 +46,14 @@ export async function saveOnce<T>(
 
   const found = await earlier();
   if (found) return found;
-  await check?.();
+  try {
+    await check?.();
+  } catch (err) {
+    // The same try at the same moment may have been saved since: its own money must not make the check fail (v22.0).
+    const other = await earlier();
+    if (!other) throw err;
+    return other;
+  }
   try {
     return (await model.create({ ...fields, ...(_id && { _id }) } as never)) as unknown as HydratedDocument<T>;
   } catch (err) {

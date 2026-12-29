@@ -37,6 +37,8 @@ export interface IExpense {
   deletedAt: Date | null;
   /** v14.2 (R55 AC7, design §25.8): added by Add several — that batch and who added it (its Undo). */
   batch?: { id: Types.ObjectId; by: Types.ObjectId };
+  /** v22.0 (R114): at most 5; missing without labels. May hold labels deleted a moment ago (services/labels.ts). */
+  labelIds?: Types.ObjectId[];
 }
 
 const expenseSchema = new Schema<IExpense>(
@@ -54,6 +56,7 @@ const expenseSchema = new Schema<IExpense>(
       type: new Schema({ id: Schema.Types.ObjectId, by: Schema.Types.ObjectId }, { _id: false }),
       default: undefined,
     },
+    labelIds: { type: [Schema.Types.ObjectId], ref: 'Label', default: undefined }, // no default: Mongoose would store [] on every expense
   },
   {
     timestamps: true,
@@ -64,6 +67,7 @@ const expenseSchema = new Schema<IExpense>(
         if (ret.date instanceof Date) ret.date = toIsoDate(ret.date); // API sends YYYY-MM-DD
         delete ret.deletedAt; // internal: clients only ever see active expenses
         delete ret.batch; // internal: only Add several's Undo uses it
+        ret.labelIds = ((ret.labelIds as unknown[] | undefined) ?? []).map(String);
         // R23 AC5 (v13.4, design §23.1): is the payer still an active member of THIS group?
         const user = ret.user as Record<string, unknown> | null | undefined;
         if (user && typeof user === 'object') {
@@ -102,6 +106,8 @@ expenseSchema.index({ groupId: 1, date: -1, _id: -1 });
 expenseSchema.index({ groupId: 1, categoryId: 1, date: -1 });
 expenseSchema.index({ groupId: 1, merchant: 1 });
 expenseSchema.index({ groupId: 1, userId: 1, date: -1 });
+// v22.0 (R114): one label over all dates. Partial: expenses without labels take no room in it.
+expenseSchema.index({ groupId: 1, labelIds: 1, date: -1 }, { partialFilterExpression: { labelIds: { $exists: true } } });
 // T41: MongoDB permanently removes soft-deleted expenses 30 days after deletion. Partial = only documents whose
 // deletedAt is a real date are indexed, so active expenses (null) can never expire.
 expenseSchema.index(

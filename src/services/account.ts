@@ -7,6 +7,7 @@ import { Expense } from '../models/expense.model';
 import { Feedback } from '../models/feedback.model';
 import { ExtraIncome } from '../models/extra-income.model';
 import { Group } from '../models/group.model';
+import { Label } from '../models/label.model';
 import { LimitMonth } from '../models/limit-month.model';
 import { MonthNote } from '../models/month-note.model';
 import { Notification } from '../models/notification.model';
@@ -86,6 +87,7 @@ const GROUP_DATA = [
   Change,
   Expense,
   ExtraIncome,
+  Label,
   LimitMonth,
   MonthNote,
   RegularEntry,

@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { createExpenseBatch, undoExpenseBatch } from '../controllers/expense-batch.controller';
 import { bulkExpenses } from '../controllers/expense-bulk.controller';
+import { labelExpenses } from '../controllers/expense-labels.controller';
 import {
   createExpense,
   deleteExpense,
@@ -26,6 +27,7 @@ import {
   hintsQuerySchema,
   merchantQuerySchema,
 } from '../validators/expense.schema';
+import { expenseLabelsSchema } from '../validators/label.schema';
 import { byMember, makeLimiter } from '../middleware/rate-limit';
 
 export const expenseRouter = Router();
@@ -55,6 +57,7 @@ const bulkLimiter = makeLimiter({
   message: 'Too many changes — wait a minute',
 });
 expenseRouter.post('/bulk', bulkLimiter, validate(expenseBulkSchema), asyncHandler(bulkExpenses));
+expenseRouter.post('/labels', bulkLimiter, validate(expenseLabelsSchema), asyncHandler(labelExpenses)); // R114 AC7, AC16
 
 // Must be registered BEFORE '/:id' — otherwise Express matches "merchants" / "export" as an id.
 expenseRouter.get('/merchants', validate(merchantQuerySchema, 'query'), asyncHandler(listMerchants));

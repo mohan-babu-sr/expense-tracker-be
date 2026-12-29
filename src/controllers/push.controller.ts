@@ -9,6 +9,7 @@ import { alert, maskText } from '../services/alerts';
 import { recordRun, finishRun } from '../services/job-runs';
 import { todayIso } from '../services/date-utils';
 import { sendToEndpoint } from '../services/push';
+import { removeDeletedLabels } from '../services/labels';
 import { keyMatches } from '../services/secret';
 import type { DailyQuery, EndpointBody, NotifyBody, SubscribeBody } from '../validators/push.schema';
 
@@ -119,6 +120,8 @@ export async function daily(req: Request, res: Response): Promise<void> {
 async function dailyInBackground(date: string): Promise<void> {
   const startedAt = Date.now();
   const runId = await recordRun('daily', 'running');
+  // R114 AC13: its own step, for groups without phones too. A failure here must not stop the reminders.
+  await removeDeletedLabels().catch((err) => alert('Removing deleted labels failed', err, 'daily run'));
   try {
     const reminders = await runDaily({ date });
     // R32 (v10): the month recap rides on the same daily job — days 1–7 only, once per member per month.

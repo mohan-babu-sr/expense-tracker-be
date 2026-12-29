@@ -7,13 +7,14 @@ export type ChangeArea = (typeof CHANGE_AREAS)[number];
 /** Kept 12 months, then the TTL index deletes them (R104 AC11). */
 export const CHANGE_TTL_SECONDS = 365 * 24 * 60 * 60;
 
-export type ChangeThing = 'limit' | 'budget' | 'transfer' | 'withdrawal' | 'income' | 'goal' | 'salary' | 'regular' | 'regularMonth' | 'upcoming' | 'expense';
+export type ChangeThing = 'limit' | 'budget' | 'transfer' | 'withdrawal' | 'income' | 'goal' | 'salary' | 'regular' | 'regularMonth' | 'upcoming' | 'expense' | 'trip';
 export type ChangeAction = 'set' | 'added' | 'changed' | 'removed' | 'deleted' | 'restored' | 'paid' | 'unpaid' | 'done' | 'reopened';
 
 /** What a line is about; decides how its value is written (services/changes.ts). */
 export type LineKey =
   | 'amount' | 'date' | 'dueDate' | 'paidBy' | 'from' | 'to' | 'addedBy'
   | 'shop' | 'category' | 'payment' | 'note' | 'reason' | 'source' | 'name' | 'target' | 'targetMonth'
+  | 'labels' | 'firstDay' | 'lastDay'
   | 'every' | 'starts' | 'ends' | 'dueDay' | 'remind' | 'repeat' | 'outcome' | 'month';
 
 /** Money = number; dates, months and texts = string; people (paidBy, from, to, addedBy) = their id. */

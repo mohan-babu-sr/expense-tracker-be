@@ -3,6 +3,7 @@ import { Expense, PAYMENT_METHOD_LABELS } from '../models/expense.model';
 import type { ICategory } from '../models/category.model';
 import { currentMonth, monthRange, parseIsoDate, addDays, toIsoDate, todayIso } from './date-utils';
 import type { BuiltExpenseFilter } from './filter-builder';
+import { labelNames } from './labels';
 import { round2 } from './money';
 import type { ReportTab } from './xlsx';
 
@@ -38,6 +39,7 @@ export async function expenseSheet(
     .populate<{ user: { name: string } | null }>('user', 'name')
     .lean();
   if (!expenses.length) return null;
+  const labelsOf = await labelNames(expenses); // R114 AC14
 
   // An open end shows the first / last expense's day: "from the start" says nothing useful in a file.
   const from = period?.from ?? toIsoDate(expenses[expenses.length - 1].date);
@@ -63,8 +65,8 @@ export async function expenseSheet(
         [count, totals, ...(notCounted.length ? [`Not counted ${moneyFmt.format(sum(notCounted))}`] : [])].join(' · '),
         `Exported on ${nowFmt.format(new Date())}`,
       ],
-      headers: ['Date', 'Shop / Merchant', 'Category', 'Paid by', 'Payment method', 'Counted', 'Amount', 'Note'],
-      types: ['date', 'text', 'text', 'text', 'text', 'text', 'money', 'text'],
+      headers: ['Date', 'Shop / Merchant', 'Category', 'Paid by', 'Payment method', 'Counted', 'Amount', 'Note', 'Labels'],
+      types: ['date', 'text', 'text', 'text', 'text', 'text', 'money', 'text', 'text'],
       totalColumn: 6,
       rows: expenses.map((e) => [
         toIsoDate(e.date),
@@ -75,6 +77,7 @@ export async function expenseSheet(
         isCounted(e) ? 'Yes' : 'No', // R42 AC10
         e.amount,
         e.note ?? '',
+        labelsOf(e) ?? '',
       ]),
     },
   };

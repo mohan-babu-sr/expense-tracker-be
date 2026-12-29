@@ -3,6 +3,7 @@ import { Budget } from '../models/budget.model';
 import { Category } from '../models/category.model';
 import { Change } from '../models/change.model';
 import { Expense, PAYMENT_METHOD_LABELS } from '../models/expense.model';
+import { Label, type ITrip } from '../models/label.model';
 import { MonthNote } from '../models/month-note.model';
 import { Notification, type NotificationKind } from '../models/notification.model';
 import { Passkey } from '../models/passkey.model';
@@ -16,6 +17,7 @@ import { User, type UserRole, type UserStatus } from '../models/user.model';
 import { toViews, type ChangeView } from './changes';
 import { excludedCategoryOf } from './counted';
 import { addMonths, currentMonth, toIsoDate, todayIso } from './date-utils';
+import { labelNames } from './labels';
 import { limitBook, type LimitBook } from './limits';
 import { maskMobile } from './mask';
 import { nextDueMonth, round2 } from './plan';
@@ -123,7 +125,7 @@ export async function groupTabs(
   }
 
   const me = forUser.user._id;
-  const [goal, budgets, privateNotes, members, passkeys, pushDevices, notifications, transfers, entries, book, changes] = await Promise.all([
+  const [goal, budgets, privateNotes, members, passkeys, pushDevices, notifications, transfers, entries, book, changes, labels, labelsOf] = await Promise.all([
     SavingsGoal.findOne({ groupId }).populate<{ updatedBy: { name: string } | null }>('updatedBy', 'name').lean(),
     Budget.find({ groupId }).lean(),
     // R82 AC2: the caller's OWN private notes only — never anyone else's.
@@ -138,9 +140,12 @@ export async function groupTabs(
     RegularEntry.find({ groupId }).sort({ month: -1, name: 1 }).populate<{ paidBy: { name: string } | null }>('paidBy', 'name').lean(), // v19.2 (R100 AC8)
     limitBook(groupId), // v19.6 (R104 AC13)
     Change.find({ groupId }).sort({ at: -1, _id: -1 }).lean(),
+    Label.find({ groupId, deletedAt: null }).sort({ nameLower: 1 }).lean(), // v22.0 (R114 AC14)
+    labelNames(expenses),
   ]);
   return [
-    expensesSheet,
+    // Only here: the family sheet for the Google script keeps its columns (§42.1).
+    { ...expensesSheet, headers: [...expensesSheet.headers, 'Labels'], types: [...expensesSheet.types, 'text'], rows: expensesSheet.rows.map((r, i) => [...r, labelsOf(expenses[i]!) ?? '']) },
     summary,
     salaryPlan,
     activity,
@@ -152,6 +157,7 @@ export async function groupTabs(
     regularByMonthTab(entries),
     upcomingSheet,
     categoriesTab(categories, excluded),
+    labelsTab(labels, expenses, isCounted),
     { ...shared, name: 'Shared notes' },
     privateNotesTab(privateNotes),
     membersTab(members),
@@ -446,6 +452,20 @@ function categoriesTab(
     rows: [...categories]
       .sort((a, b) => a.name.localeCompare(b.name))
       .map((c) => [c.name, excluded && c._id.equals(excluded) ? 'No' : 'Yes', c.isDefault || c.isSystem ? 'Yes' : 'No']),
+  };
+}
+
+/** v22.0 (R114 AC14): labels, and which of them are trips. */
+function labelsTab(labels: { _id: Types.ObjectId; name: string; trip?: ITrip }[], expenses: (ExpenseRow & { labelIds?: Types.ObjectId[] })[], isCounted: IsCounted): SheetTab {
+  return {
+    name: 'Labels and trips',
+    headers: ['Name', 'First day', 'Last day', 'Budget', 'Expenses', 'Total'],
+    types: ['text', 'date', 'date', 'money', 'number', 'money'],
+    rows: labels.map(({ _id, name, trip }) => {
+      const own = expenses.filter((e) => e.labelIds?.some((id) => id.equals(_id)));
+      const total = round2(own.filter(isCounted).reduce((sum, e) => sum + e.amount, 0));
+      return [name, trip ? toIsoDate(trip.from) : null, trip ? toIsoDate(trip.to) : null, trip?.budget ?? null, own.length, total];
+    }),
   };
 }
 

@@ -38,6 +38,8 @@ export function buildExpenseFilter(
       ...(from && { $gte: parseIsoDate(from) }),
       ...(to && { $lt: addDays(parseIsoDate(to), 1) }), // inclusive "to": < next day
     };
+  } else if (f.labelId && !f.month) {
+    from = to = null; // R114 AC6: a trip often runs over two months
   } else {
     const month = f.month ?? currentMonth();
     const { start, end } = monthRange(month);
@@ -54,6 +56,9 @@ export function buildExpenseFilter(
   }
   if (f.userId) {
     filter.userId = new Types.ObjectId(f.userId);
+  }
+  if (f.labelId) {
+    filter.labelIds = new Types.ObjectId(f.labelId);
   }
   if (f.q) {
     const regex = new RegExp(escapeRegex(f.q), 'i');

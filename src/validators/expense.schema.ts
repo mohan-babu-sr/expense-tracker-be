@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { PAYMENT_METHODS } from '../models/expense.model';
+import { LABELS_PER_EXPENSE } from '../models/label.model';
 import {
   amountSchema,
   isoDateSchema,
@@ -23,6 +24,8 @@ export const expenseBodySchema = z.object({
   // R13 AC9: the member who spent it. Missing / null / '' → the signed-in user (decided in the controller,
   // which also checks the id is an active member of the same group).
   userId: z.preprocess((v) => (v === '' || v === null ? undefined : v), objectIdSchema.optional()),
+  // v22.0 (R114 AC15): missing = PUT leaves them (an app from before v22.0 doesn't know labels), [] = none.
+  labelIds: z.array(objectIdSchema).max(LABELS_PER_EXPENSE, `At most ${LABELS_PER_EXPENSE} labels`).optional(),
   // R30: true = "Add anyway" after the possible-duplicate warning. POST only (PUT ignores it); never stored.
   allowDuplicate: z.boolean().optional(),
 });
@@ -60,6 +63,8 @@ export const expenseFilterSchema = z
     q: z.string().trim().max(100).optional(),
     // R42 AC6 (v12): all (default) / yes = counted only / no = only the not-counted category.
     counted: z.enum(['all', 'yes', 'no']).default('all'),
+    // v22.0 (R114 AC6): without a month or range it covers all dates.
+    labelId: objectIdSchema.optional(),
   })
   .refine((f) => !f.from || !f.to || f.from <= f.to, { message: '"from" must be on or before "to"', path: ['to'] });
 export type ExpenseFilter = z.infer<typeof expenseFilterSchema>;

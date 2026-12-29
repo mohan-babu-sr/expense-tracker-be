@@ -2,6 +2,7 @@ import type { Request, Response } from 'express';
 import { groupIdOf } from '../middleware/auth';
 import { Category } from '../models/category.model';
 import { EXPENSE_POPULATE, Expense } from '../models/expense.model';
+import { hideDeletedLabels } from '../services/labels';
 import { getBudgetStatuses } from '../services/budget-status';
 import { dueBefore, getComingUp } from '../services/coming-up';
 import { countedIn, excludedCategoryOf, notCountedOnly } from '../services/counted';
@@ -156,6 +157,8 @@ export async function getDashboard(req: Request, res: Response): Promise<void> {
   const monthTotals = new Map(facets.byMonth.map((m) => [m._id, m]));
   const totalSpent = round2(monthTotals.get(month)?.amount ?? 0);
   const count = monthTotals.get(month)?.count ?? 0;
+
+  await hideDeletedLabels(groupId, recent);
 
   // The previous month is always inside the 6-month window, so no extra query is needed.
   const prevCompared =
