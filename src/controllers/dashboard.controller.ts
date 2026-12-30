@@ -6,9 +6,9 @@ import { hideDeletedLabels } from '../services/labels';
 import { getBudgetStatuses } from '../services/budget-status';
 import { dueBefore, getComingUp } from '../services/coming-up';
 import { countedIn, excludedCategoryOf, notCountedOnly } from '../services/counted';
-import { salarySection } from '../services/plan';
+import { salarySection, spentByMonth } from '../services/plan';
 import { addDays, addMonths, currentMonth, daysInMonth, monthRange, todayIso } from '../services/date-utils';
-import type { DashboardQuery, RecapQuery } from '../validators/dashboard.schema';
+import type { DashboardQuery, RecapQuery, YearQuery } from '../validators/dashboard.schema';
 import { env } from '../config/env';
 import { HttpError } from '../middleware/error-handler';
 import { monthRecap, recapMonthFor } from '../services/month-recap';
@@ -55,6 +55,21 @@ export async function getDashboardRunning(req: Request, res: Response): Promise<
   res.json(await getRunningTotals(groupIdOf(req), month));
 }
 
+/** GET /api/dashboard/year?year= — R118 AC1 (v23.3): what each month of a year cost, and whether there is an earlier one. */
+export async function getDashboardYear(req: Request, res: Response): Promise<void> {
+  const { year } = req.query as YearQuery;
+  const groupId = groupIdOf(req);
+  const [spent, earlier] = await Promise.all([
+    spentByMonth(groupId, `${year}-01`, `${year}-12`),
+    Expense.exists({ groupId, deletedAt: null, date: { $lt: monthRange(`${year}-01`).start } }),
+  ]);
+  const months = Array.from({ length: 12 }, (_, i) => {
+    const month = `${year}-${String(i + 1).padStart(2, '0')}`;
+    return { month, amount: round2(spent.get(month) ?? 0) };
+  });
+  res.json({ year, months, earlier: !!earlier });
+}
+
 /** GET /api/me/setup — R52 AC2: which Get started steps are already done. */
 export async function getMySetup(req: Request, res: Response): Promise<void> {
   res.json(await getSetup(groupIdOf(req), req.user!._id));
@@ -71,7 +86,7 @@ interface FacetResult {
 /**
  * GET /api/dashboard?month=YYYY-MM — everything the dashboard page needs in one call (R7, R8 AC4, R15 AC6).
  *
- * One aggregation over the 6-month window uses `$facet` to run two sub-pipelines on the same
+ * One aggregation over the 12-month window uses `$facet` to run two sub-pipelines on the same
  * matched documents: totals per month (bar chart + this month + previous month) and
  * totals per category for the selected month (doughnut + top category).
  */
@@ -79,7 +94,6 @@ export async function getDashboard(req: Request, res: Response): Promise<void> {
   const { month = currentMonth() } = req.query as DashboardQuery;
   const groupId = groupIdOf(req); // every query below is scoped to the caller's group (design §8.2)
   const firstMonth = addMonths(month, -5);
-  const { start: windowStart } = monthRange(firstMonth);
   const { start: monthStart, end: monthEnd } = monthRange(month);
 
   // R7 AC1 v10 (design §18.2): the current month so far is compared with the SAME days of last month
@@ -87,6 +101,12 @@ export async function getDashboard(req: Request, res: Response): Promise<void> {
   // month look like a big drop until its last day. Finished months: full month vs full month.
   const today = todayIso();
   const prevMonth = addMonths(month, -1);
+  // R118 AC6 (v23.3): twelve bars up to this month, so the chosen one moves inside them; an older month ends its own twelve.
+  const thisMonth = today.slice(0, 7);
+  const trendEnd = month <= thisMonth && month > addMonths(thisMonth, -12) ? thisMonth : month;
+  const trendStart = addMonths(trendEnd, -11);
+  const { start: windowStart } = monthRange(trendStart < firstMonth ? trendStart : firstMonth);
+  const { end: windowEnd } = monthRange(trendEnd);
   const compareDays = month === today.slice(0, 7) ? Math.min(Number(today.slice(8, 10)), daysInMonth(prevMonth)) : null;
   const { start: prevStart } = monthRange(prevMonth);
   const prevSoFarEnd = compareDays === null ? prevStart : addDays(prevStart, compareDays); // exclusive
@@ -97,7 +117,7 @@ export async function getDashboard(req: Request, res: Response): Promise<void> {
 
   const [[facets], recent, budgets, comingUp, salaries, [notCounted], due] = await Promise.all([
     Expense.aggregate<FacetResult>([
-      { $match: countedIn(groupId, windowStart, monthEnd, excluded) },
+      { $match: countedIn(groupId, windowStart, windowEnd, excluded) },
       {
         $facet: {
           byMonth: [
@@ -110,7 +130,7 @@ export async function getDashboard(req: Request, res: Response): Promise<void> {
             },
           ],
           byCategory: [
-            { $match: { date: { $gte: monthStart } } },
+            { $match: { date: { $gte: monthStart, $lt: monthEnd } } },
             { $group: { _id: '$categoryId', amount: { $sum: '$amount' } } },
             { $sort: { amount: -1 } },
             { $lookup: { from: 'categories', localField: '_id', foreignField: '_id', as: 'category' } },
@@ -123,12 +143,12 @@ export async function getDashboard(req: Request, res: Response): Promise<void> {
           ],
           // R36 AC3 "By member": the selected month split by category AND who spent it (design §19.5).
           byCategoryMember: [
-            { $match: { date: { $gte: monthStart } } },
+            { $match: { date: { $gte: monthStart, $lt: monthEnd } } },
             { $group: { _id: { categoryId: '$categoryId', userId: '$userId' }, amount: { $sum: '$amount' } } },
           ],
           // R36 AC4 calendar: the selected month per day (only days with spending; dates are UTC midnight).
           byDay: [
-            { $match: { date: { $gte: monthStart } } },
+            { $match: { date: { $gte: monthStart, $lt: monthEnd } } },
             { $group: { _id: { $dateToString: { format: '%Y-%m-%d', date: '$date' } }, amount: { $sum: '$amount' } } },
             { $sort: { _id: 1 } },
           ],
@@ -160,7 +180,7 @@ export async function getDashboard(req: Request, res: Response): Promise<void> {
 
   await hideDeletedLabels(groupId, recent);
 
-  // The previous month is always inside the 6-month window, so no extra query is needed.
+  // The previous month is always inside the window, so no extra query is needed.
   const prevCompared =
     compareDays === null ? (monthTotals.get(prevMonth)?.amount ?? 0) : (facets.prevSoFar[0]?.amount ?? 0);
   const changeVsPrevPct =
@@ -183,11 +203,12 @@ export async function getDashboard(req: Request, res: Response): Promise<void> {
     amount: round2(row.amount),
   }));
 
-  // Oldest → newest, zero-filled so the bar chart always has 6 bars (R7 AC3).
-  const last6Months = Array.from({ length: 6 }, (_, i) => {
-    const m = addMonths(firstMonth, i);
-    return { month: m, amount: round2(monthTotals.get(m)?.amount ?? 0) };
-  });
+  // Oldest → newest, zero-filled so the chart always has all its bars (R7 AC3).
+  const totalsFrom = (first: string, length: number) =>
+    Array.from({ length }, (_, i) => {
+      const m = addMonths(first, i);
+      return { month: m, amount: round2(monthTotals.get(m)?.amount ?? 0) };
+    });
 
   const overBudget = [budgets.overall, ...budgets.items].filter((b) => b?.status === 'danger');
   // R15 AC6: members whose balance is below zero join the over-budget warning.
@@ -205,14 +226,15 @@ export async function getDashboard(req: Request, res: Response): Promise<void> {
     byCategory,
     byCategoryMember, // R36 AC3
     byDay: facets.byDay.map((d) => ({ date: d._id, amount: round2(d.amount) })), // R36 AC4
-    last6Months,
+    last6Months: totalsFrom(firstMonth, 6), // apps not updated yet
+    last12Months: totalsFrom(trendStart, 12), // R118 AC6
     recent,
     overBudget,
     overMembers,
     members: budgets.members, // "My balance" card (R15 AC6)
     comingUp, // "Coming up" card (R14 AC6)
     plan: { month, started: salaries.started, missing: salaries.missing }, // R17 AC4 banner
-    notCounted: { amount: round2(notCounted?.amount ?? 0), count: notCounted?.count ?? 0 }, // R42 AC8
+    notCounted: { amount: round2(notCounted?.amount ?? 0), count: notCounted?.count ?? 0, used: !!excluded }, // R42 AC8, R118 AC3
     dueThisMonth: due, // R43 AC2 — 0 for other months
   });
 }

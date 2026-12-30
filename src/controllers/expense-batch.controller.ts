@@ -14,6 +14,8 @@ import { round2 } from '../services/money';
 import { isSalaryMissing } from '../services/plan';
 import { type ExpenseBatchBody, type ExpenseBody, newExpenseBodySchema } from '../validators/expense.schema';
 import { activeIn } from '../services/members';
+import { labelsInUse } from '../services/labels';
+import { tripAlertsAfterResponse } from '../services/trip-alerts';
 
 interface RowError {
   index: number;
@@ -34,6 +36,7 @@ interface Row {
     note?: string;
     paymentMethod?: string;
     userId: string;
+    labelIds?: Types.ObjectId[];
     batch: { id: Types.ObjectId; by: Types.ObjectId };
   };
 }
@@ -96,15 +99,17 @@ export async function createExpenseBatch(req: Request, res: Response): Promise<v
   // Categories of this group and active members only (the same rules as one Add, checked once per id).
   const categoryIds = [...new Set(parsed.map((p) => p.row.categoryId))];
   const userIds = [...new Set(parsed.map((p) => p.row.userId ?? me))];
-  const [categories, users] = await Promise.all([
+  const [categories, users, labels] = await Promise.all([
     Category.find({ _id: { $in: categoryIds }, groupId }, { _id: 1 }).lean(),
     User.find({ _id: { $in: userIds }, ...activeIn(groupId) }, { _id: 1, name: 1 }).lean<{ _id: Types.ObjectId; name: string }[]>(),
+    labelsInUse(groupId, parsed.flatMap((p) => p.row.labelIds ?? [])),
   ]);
   const knownCategory = new Set(categories.map((c) => String(c._id)));
   const memberName = new Map(users.map((u) => [String(u._id), u.name]));
   for (const { index, row } of parsed) {
     if (!knownCategory.has(row.categoryId)) errors.push({ index, field: 'categoryId', message: 'Category not found' });
     if (!memberName.has(row.userId ?? me)) errors.push({ index, field: 'userId', message: 'Not a member of this group' });
+    if (row.labelIds?.some((id) => !labels.has(id))) errors.push({ index, field: 'labelIds', message: 'Label not found. It may have been deleted' });
   }
   if (errors.length) {
     errors.sort((a, b) => a.index - b.index);
@@ -125,6 +130,8 @@ export async function createExpenseBatch(req: Request, res: Response): Promise<v
       note: row.note,
       paymentMethod: row.paymentMethod,
       userId: row.userId ?? me,
+      // v24.0 (R119 AC10); none = no field, as for a single Add
+      ...(row.labelIds?.length && { labelIds: [...new Set(row.labelIds)].map((id) => new Types.ObjectId(id)) }),
       batch,
     },
   }));
@@ -218,6 +225,7 @@ export async function createExpenseBatch(req: Request, res: Response): Promise<v
   for (const month of new Set(docs.map((d) => toIsoDate(d.date).slice(0, 7)))) {
     budgetAlertsAfterResponse(res, groupId, month);
   }
+  tripAlertsAfterResponse(res, groupId, docs); // R114 AC12
   res.status(201).json({ ids: docs.map((d) => String(d._id)), batchId: String(batch.id) });
 }
 

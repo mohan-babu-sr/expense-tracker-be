@@ -27,6 +27,8 @@ export interface MonthRecap {
   overBudget: string[];
   /** Members whose balance ended below zero (R15). */
   overMembers: string[];
+  /** v23.2 (R117 AC1): the month had a budget or a limit, so "under budget" means something. */
+  hadLimits: boolean;
   /** R42 AC9 (v12, idea B): spending in the not-counted category that month; null when none. */
   notCounted: { amount: number; categoryName: string } | null;
 }
@@ -67,6 +69,7 @@ export async function monthRecap(groupId: Types.ObjectId, month: string): Promis
     topCategory: top ? { name: topCategoryDoc?.name ?? 'Other', amount: round2(top.amount) } : null,
     overBudget: [budgets.overall, ...budgets.items].filter((b) => b?.status === 'danger').map((b) => budgetName(b!)),
     overMembers: budgets.members.filter((m) => m.balance !== null && m.balance < 0).map((m) => m.user.name),
+    hadLimits: budgets.items.length > 0 || budgets.members.some((m) => m.limit !== null),
     notCounted:
       excluded && notCounted?.amount
         ? {

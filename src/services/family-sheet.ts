@@ -50,10 +50,10 @@ export interface FamilySheet {
 
 export const REPEAT_LABELS: Record<Repeat, string> = {
   none: 'Once',
-  monthly: 'Monthly',
+  monthly: 'Every month',
   quarterly: 'Every 3 months',
   half_yearly: 'Every 6 months',
-  yearly: 'Yearly',
+  yearly: 'Every year',
 };
 export const SOURCE_LABELS: Record<string, string> = { parents: 'Parents', bonus: 'Bonus', gift: 'Gift', other: 'Other' };
 const inr = (n: number) =>

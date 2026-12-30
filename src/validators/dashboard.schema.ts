@@ -7,6 +7,12 @@ export const dashboardQuerySchema = z.object({
 });
 export type DashboardQuery = z.infer<typeof dashboardQuerySchema>;
 
+/** GET /dashboard/year?year=YYYY (v23.3, R118 AC1): the month sheet on Home. */
+export const yearQuerySchema = z.object({
+  year: z.string().regex(/^20\d{2}$/, 'Year must be YYYY'),
+});
+export type YearQuery = z.infer<typeof yearQuerySchema>;
+
 /** GET /dashboard/recap (R32) — `date` only on a test server (PUSH_DRY_RUN), like POST /push/daily. */
 export const recapQuerySchema = z.strictObject({
   date: isoDateSchema.optional(),

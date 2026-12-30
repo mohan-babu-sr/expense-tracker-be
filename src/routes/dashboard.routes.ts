@@ -1,8 +1,8 @@
 import { Router } from 'express';
-import { getDashboard, getDashboardInsights, getDashboardRunning, getRecap } from '../controllers/dashboard.controller';
+import { getDashboard, getDashboardInsights, getDashboardRunning, getDashboardYear, getRecap } from '../controllers/dashboard.controller';
 import { asyncHandler } from '../middleware/async-handler';
 import { validate } from '../middleware/validate';
-import { dashboardQuerySchema, recapQuerySchema } from '../validators/dashboard.schema';
+import { dashboardQuerySchema, recapQuerySchema, yearQuerySchema } from '../validators/dashboard.schema';
 
 export const dashboardRouter = Router();
 
@@ -11,3 +11,4 @@ dashboardRouter.get('/recap', validate(recapQuerySchema, 'query'), asyncHandler(
 // v14.1 (design §25.5): separate calls, so a card hidden by R51 costs no query and a slow insight never delays the hero.
 dashboardRouter.get('/insights', validate(dashboardQuerySchema, 'query'), asyncHandler(getDashboardInsights)); // R49
 dashboardRouter.get('/running', validate(dashboardQuerySchema, 'query'), asyncHandler(getDashboardRunning)); // R50
+dashboardRouter.get('/year', validate(yearQuerySchema, 'query'), asyncHandler(getDashboardYear)); // R118 (v23.3)
