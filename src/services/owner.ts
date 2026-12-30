@@ -21,7 +21,7 @@ export const EARLIEST_JOINED = { joinedAt: 1, createdAt: 1, _id: 1 } as const;
 /** Why someone became the owner — picks the notification's words. */
 export type OwnerWhy = 'left' | 'deleted' | 'disabled' | 'moved' | 'handed' | 'none';
 
-const MANAGE = 'You can manage members in Settings › Members & invites.';
+const MANAGE = 'You can manage members in Settings › Members & group.';
 
 /** The notification's second line. `by` = the person whose change made them owner (null when nobody did). */
 function bodyFor(why: OwnerWhy, by: string | null, groupName: string): string {

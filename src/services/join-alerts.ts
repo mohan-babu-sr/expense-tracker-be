@@ -5,7 +5,7 @@ import { sendToUser, type PushMessage } from './push';
 /**
  * Join-request push — design §37.3 (R77 AC7). Someone signed up with this group's code and waits as `pending`:
  * every active owner of the group gets, on their devices and always in the bell's list (v18.3, R90 AC2),
- * "<name> wants to join <group>", which opens Settings › Members & invites. Same tag per group, so a second
+ * "<name> wants to join <group>", which opens Settings › Members & group. Same tag per group, so a second
  * request replaces the first on the phone instead of piling up.
  * Fire and forget: the sign-up answer never waits for it, and a failure is only logged.
  */
