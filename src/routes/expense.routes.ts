@@ -26,7 +26,9 @@ import {
   expenseListQuerySchema,
   hintsQuerySchema,
   merchantQuerySchema,
+  refundSchema,
 } from '../validators/expense.schema';
+import { removeRefund, setRefund } from '../controllers/expense-refund.controller';
 import { expenseLabelsSchema } from '../validators/label.schema';
 import { byMember, makeLimiter } from '../middleware/rate-limit';
 
@@ -75,3 +77,5 @@ expenseRouter.get('/:id', asyncHandler(getExpense));
 expenseRouter.put('/:id', validate(expenseBodySchema), asyncHandler(updateExpense));
 expenseRouter.delete('/:id', asyncHandler(deleteExpense));
 expenseRouter.post('/:id/restore', asyncHandler(restoreExpense));
+expenseRouter.put('/:id/refund', validate(refundSchema), asyncHandler(setRefund)); // v26.0 (R123)
+expenseRouter.delete('/:id/refund', asyncHandler(removeRefund));

@@ -14,7 +14,7 @@ export type ChangeAction = 'set' | 'added' | 'changed' | 'removed' | 'deleted' |
 export type LineKey =
   | 'amount' | 'date' | 'dueDate' | 'paidBy' | 'from' | 'to' | 'addedBy'
   | 'shop' | 'category' | 'payment' | 'note' | 'reason' | 'source' | 'name' | 'target' | 'targetMonth'
-  | 'labels' | 'firstDay' | 'lastDay'
+  | 'labels' | 'refund' | 'firstDay' | 'lastDay'
   | 'every' | 'starts' | 'ends' | 'dueDay' | 'remind' | 'repeat' | 'outcome' | 'month';
 
 /** Money = number; dates, months and texts = string; people (paidBy, from, to, addedBy) = their id. */

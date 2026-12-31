@@ -35,6 +35,8 @@ export interface PushMessage {
    * Required, so a new sender can't forget it.
    */
   kind: NotificationKind;
+  /** v26.0 (R122 AC18): in the list also without a phone, for one message of a kind that otherwise isn't. Not with `sendOnce`. */
+  always?: true;
 }
 
 /**
@@ -150,7 +152,7 @@ function tally(outcomes: Array<'sent' | 'failed' | 'removed'>): SendResult {
  * except ALWAYS_IN_LIST kinds, which are never sent through `sendOnce`.
  */
 export async function sendToUser(userId: Types.ObjectId, message: PushMessage): Promise<SendResult> {
-  const always = ALWAYS_IN_LIST.includes(message.kind);
+  const always = message.always ?? ALWAYS_IN_LIST.includes(message.kind);
   if (always) await keepInList(userId, message);
   const subs = await PushSubscription.find({ userId });
   if (!subs.length) return { sent: 0, failed: 0, removed: 0 };

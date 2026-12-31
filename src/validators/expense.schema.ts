@@ -12,7 +12,8 @@ import {
 
 /** Body for POST/PUT /expenses — same rules as the Angular form (R1 AC1, NFR3). */
 export const expenseBodySchema = z.object({
-  amount: amountSchema,
+  // 0 only when all of it came back (v26.0, R123): the controller checks that there is a refund.
+  amount: z.union([z.literal(0), amountSchema], { error: 'Amount is required' }),
   categoryId: objectIdSchema,
   date: pastDateSchema,
   merchant: optionalTextSchema(50, 'Merchant'),
@@ -26,6 +27,8 @@ export const expenseBodySchema = z.object({
   userId: z.preprocess((v) => (v === '' || v === null ? undefined : v), objectIdSchema.optional()),
   // v22.0 (R114 AC15): missing = PUT leaves them (an app from before v22.0 doesn't know labels), [] = none.
   labelIds: z.array(objectIdSchema).max(LABELS_PER_EXPENSE, `At most ${LABELS_PER_EXPENSE} labels`).optional(),
+  // v26.0 (R122): missing = PUT leaves it (an app from before v26.0), null / '' = another card. Ignored unless Card.
+  cardId: z.preprocess((v) => (v === '' ? null : v), objectIdSchema.nullable().optional()),
   // R30: true = "Add anyway" after the possible-duplicate warning. POST only (PUT ignores it); never stored.
   allowDuplicate: z.boolean().optional(),
 });
@@ -37,6 +40,7 @@ export type ExpenseBody = z.infer<typeof expenseBodySchema>;
  * save; the app's edit form asks for a shop anyway.
  */
 export const newExpenseBodySchema = expenseBodySchema.extend({
+  amount: amountSchema,
   merchant: z.preprocess(
     (v) => (typeof v === 'string' ? v.trim() : v),
     z
@@ -45,6 +49,10 @@ export const newExpenseBodySchema = expenseBodySchema.extend({
       .max(50, 'Merchant must be at most 50 characters'),
   ),
 });
+
+/** PUT /expenses/:id/refund (v26.0, R123). */
+export const refundSchema = z.object({ amount: amountSchema, date: pastDateSchema }).strict();
+export type RefundBody = z.infer<typeof refundSchema>;
 
 /** Common expense filters (design §2) — shared by list, export (T5) and totals. */
 export const expenseFilterSchema = z
@@ -65,6 +73,8 @@ export const expenseFilterSchema = z
     counted: z.enum(['all', 'yes', 'no']).default('all'),
     // v22.0 (R114 AC6): without a month or range it covers all dates.
     labelId: objectIdSchema.optional(),
+    // v26.0 (R122 AC7)
+    cardId: objectIdSchema.optional(),
   })
   .refine((f) => !f.from || !f.to || f.from <= f.to, { message: '"from" must be on or before "to"', path: ['to'] });
 export type ExpenseFilter = z.infer<typeof expenseFilterSchema>;
@@ -139,8 +149,11 @@ const bulkFieldsSchema = z
       .nullable()
       .optional(),
     date: pastDateSchema.optional(),
+    // v26.0 (R122 AC5): only with paymentMethod Card; null = another card.
+    cardId: objectIdSchema.nullable().optional(),
   })
   .strict()
+  .refine((f) => f.cardId === undefined || f.paymentMethod === 'Card', { message: 'A card needs the payment method Card', path: ['cardId'] })
   .refine((f) => Object.keys(f).length > 0, { message: 'Choose what to change' });
 export type ExpenseBulkFields = z.infer<typeof bulkFieldsSchema>;
 

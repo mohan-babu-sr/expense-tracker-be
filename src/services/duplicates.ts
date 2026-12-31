@@ -1,7 +1,7 @@
 import type { Types } from 'mongoose';
 import { HttpError } from '../middleware/error-handler';
 import { Category } from '../models/category.model';
-import { Expense } from '../models/expense.model';
+import { Expense, fullPrice } from '../models/expense.model';
 import { User } from '../models/user.model';
 import { escapeRegex } from './filter-builder';
 
@@ -42,7 +42,8 @@ export async function findDuplicate(fields: NewExpenseFields): Promise<Duplicate
     groupId: fields.groupId,
     deletedAt: null,
     date: fields.date,
-    amount: fields.amount,
+    // v26.0 (R123): full prices, so an expense with a refund is still the same bill.
+    $expr: { $eq: [{ $round: [{ $add: ['$amount', { $ifNull: ['$refund.amount', 0] }] }, 2] }, fields.amount] },
     ...(merchant ? { merchant: new RegExp(`^\\s*${escapeRegex(merchant)}\\s*$`, 'i') } : { categoryId: fields.categoryId }),
     $or: [
       { userId: { $ne: fields.userId } },
@@ -59,7 +60,7 @@ export async function findDuplicate(fields: NewExpenseFields): Promise<Duplicate
   ]);
   return {
     userName: user?.name ?? 'Someone',
-    amount: match.amount,
+    amount: fullPrice(match),
     merchant: match.merchant ?? null,
     categoryName: category?.name ?? null,
     createdAt: (match as { createdAt?: Date }).createdAt?.toISOString() ?? null,

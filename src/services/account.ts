@@ -1,5 +1,6 @@
 import type { Types } from 'mongoose';
 import { Budget } from '../models/budget.model';
+import { Card, CardBill, CardPayment } from '../models/card.model';
 import { Category } from '../models/category.model';
 import { Change } from '../models/change.model';
 import { EmailCode } from '../models/email-code.model';
@@ -24,6 +25,7 @@ import { Withdrawal } from '../models/withdrawal.model';
 import { EARLIEST_JOINED, ensureOwner } from './owner';
 import { groupNameOf, tellJoinAnswer } from './join-answer';
 import { removeSubscriptionsOf } from './push';
+import { closeCardsOf, deleteCardsOf } from './card-close';
 import { keepLimitOf } from './limits';
 import { activeIn } from './members';
 
@@ -83,6 +85,9 @@ export async function groupExitPlan(user: UserDoc): Promise<GroupExitPlan> {
 /** Every collection whose documents carry the group's id (the group document itself is deleted last). */
 const GROUP_DATA = [
   Budget,
+  Card,
+  CardBill,
+  CardPayment,
   Category,
   Change,
   Expense,
@@ -138,6 +143,7 @@ export async function removeAccount(user: UserDoc): Promise<void> {
     Feedback.deleteMany({ userId }), // v17.7 (R82 AC8): their feedback goes with the account
     Notification.deleteMany({ userId }), // v17.9 (R84 AC9): their Notifications list goes too
     removeSubscriptionsOf(userId),
+    deleteCardsOf(userId), // v26.0 (R122)
     WebauthnChallenge.deleteMany({ userId }),
     EmailCode.deleteMany(user.email ? { $or: [{ userId }, { email: user.email }] } : { userId }),
     Group.updateMany({ createdBy: userId }, { $set: { createdBy: null } }),
@@ -149,10 +155,13 @@ export async function removeAccount(user: UserDoc): Promise<void> {
  * Deletes a member's account (R80 AC1): the group if they are the last active member, then their own things and the
  * account, then the next owner if needed (v17.6, design §41.2).
  */
-export async function deleteMyAccount(user: UserDoc): Promise<void> {
+export async function deleteMyAccount(user: UserDoc, how: 'left' | 'taken-out' = 'left'): Promise<void> {
   const plan = await planFor(user);
   if (plan.lastMember && user.groupId) await deleteGroupData(user.groupId);
-  else await keepLimitOf(user); // v19.6 (R104 AC5)
+  else {
+    await keepLimitOf(user); // v19.6 (R104 AC5)
+    if (user.groupId) await closeCardsOf(user, user.groupId, how); // v26.0 (R122 AC18)
+  }
   await removeAccount(user);
   // v17.6 (R81 AC6): the same pick as the preview's nextOwner, plus "You're now the owner" on their devices.
   // After the account is gone, so a stop half-way is finished by the next ensureOwner call (approve, admin…).
@@ -177,6 +186,7 @@ export async function leaveGroup(user: UserDoc, reason: GroupExit['reason']): Pr
     await deleteGroupData(groupId); // the whole group goes, people waiting are turned away (R80 AC1)
   } else {
     await keepLimitOf(user); // v19.6 (R104 AC5)
+    await closeCardsOf(user, groupId, reason === 'left' ? 'left' : 'taken-out'); // v26.0 (R122 AC16, AC19)
     await MonthNote.deleteMany({ groupId, ownerId: user._id }); // private notes only, as an admin move (R13 AC8)
   }
   // v17.9 (R84 AC9, design §44.1): their Notifications list points into the old group — it goes.

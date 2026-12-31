@@ -8,6 +8,7 @@ import { User } from '../models/user.model';
 import { budgetAlertsAfterResponse } from '../services/budget-alerts';
 import { categoryNames, changesOf, expenseFacts, logExpenses } from '../services/changes';
 import { excludedCategoryOf } from '../services/counted';
+import { CARD_NOT_USABLE, cardFor, usableCards } from '../services/card-names';
 import { planStartOf } from '../services/plan';
 import { parseIsoDate, toIsoDate, todayIso } from '../services/date-utils';
 import { round2 } from '../services/money';
@@ -34,7 +35,10 @@ const monthOf = (d: Date) => toIsoDate(d).slice(0, 7);
 function earlierFields(doc: IExpense, set: ExpenseBulkFields): ExpenseBulkFields {
   const out: ExpenseBulkFields = {};
   if (set.categoryId !== undefined) out.categoryId = String(doc.categoryId);
-  if (set.paymentMethod !== undefined) out.paymentMethod = (doc.paymentMethod ?? null) as ExpenseBulkFields['paymentMethod'];
+  if (set.paymentMethod !== undefined) {
+    out.paymentMethod = (doc.paymentMethod ?? null) as ExpenseBulkFields['paymentMethod'];
+    if (doc.paymentMethod === 'Card') out.cardId = doc.cardId ? String(doc.cardId) : null; // v26.0 (R122)
+  }
   if (set.date !== undefined) out.date = toIsoDate(doc.date);
   return out;
 }
@@ -134,6 +138,21 @@ export async function bulkExpenses(req: Request, res: Response): Promise<void> {
     throw new HttpError(400, 'Validation failed', { categoryId: 'Category not found' });
   }
 
+  // v26.0 (R122 AC5): a card I may use, or (Undo) the one an expense had: a removed one comes back only where it was seen.
+  const wantedCards = [...new Set(moves.flatMap((m) => m.set.cardId ?? []))];
+  if (wantedCards.length) {
+    const usable = await usableCards(groupId, req.user!._id, wantedCards);
+    const cardOf = await cardFor(req.user!._id, moves.map((m) => ({ userId: m.doc.userId, cardId: m.set.cardId ? new Types.ObjectId(m.set.cardId) : undefined })));
+    const undoing = !!body.items;
+    if (wantedCards.some((id) => !usable.has(id)) && !(undoing && moves.every((m) => !m.set.cardId || usable.has(m.set.cardId) || cardOf({ userId: m.doc.userId, cardId: new Types.ObjectId(m.set.cardId) })?.removed))) {
+      throw new HttpError(400, 'Validation failed', { cardId: CARD_NOT_USABLE });
+    }
+  }
+  // v26.0 (R123): a refund can't be older than its expense.
+  if (moves.some(({ doc, set }) => set.date && doc.refund && set.date > toIsoDate(doc.refund.date))) {
+    throw new HttpError(400, 'Validation failed', { date: 'One of these has a refund before that day' });
+  }
+
   // 4. Salary first (R17 AC3) — only where an expense moves into another month.
   if (body.action === 'update') {
     const pairs = new Map<string, { userId: string; month: string }>();
@@ -173,6 +192,9 @@ export async function bulkExpenses(req: Request, res: Response): Promise<void> {
       if (set.date) $set['date'] = parseIsoDate(set.date);
       if (set.paymentMethod === null) $unset['paymentMethod'] = '';
       else if (set.paymentMethod) $set['paymentMethod'] = set.paymentMethod;
+      // Another method clears the card; an app from before v26.0 sends only the method, so Card leaves it.
+      if (set.cardId) $set['cardId'] = new Types.ObjectId(set.cardId);
+      else if (set.cardId === null || (set.paymentMethod !== undefined && set.paymentMethod !== 'Card')) $unset['cardId'] = '';
       months.add(set.date ? set.date.slice(0, 7) : monthOf(doc.date));
       return {
         updateOne: {

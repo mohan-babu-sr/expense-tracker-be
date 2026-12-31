@@ -8,6 +8,7 @@ import { backupRouter } from './backup.routes';
 import { groupRouter } from './group.routes';
 import { notificationRouter } from './notification.routes';
 import { budgetRouter } from './budget.routes';
+import { cardRouter } from './card.routes';
 import { changeRouter } from './change.routes';
 import { categoryRouter } from './category.routes';
 import { dashboardRouter } from './dashboard.routes';
@@ -63,6 +64,7 @@ apiRouter.use('/groups', memberOnly, groupRouter);
 apiRouter.use('/categories', memberOnly, categoryRouter);
 apiRouter.use('/labels', memberOnly, labelRouter); // v22.0 (R114)
 apiRouter.use('/expenses', memberOnly, expenseRouter);
+apiRouter.use('/cards', memberOnly, cardRouter); // v26.0 (R122): bills are the card owner's only
 apiRouter.use('/budgets', memberOnly, budgetRouter);
 apiRouter.use('/dashboard', memberOnly, dashboardRouter);
 apiRouter.use('/changes', memberOnly, changeRouter); // v19.6 (R104): who changed what

@@ -16,6 +16,8 @@ import { Upcoming, type Outcome, type Repeat } from '../models/upcoming.model';
 import { User, type UserRole, type UserStatus } from '../models/user.model';
 import { toViews, type ChangeView } from './changes';
 import { excludedCategoryOf } from './counted';
+import { cardFor, cardText } from './card-names';
+import { myCardsTabs } from './card-sheet';
 import { addMonths, currentMonth, toIsoDate, todayIso } from './date-utils';
 import { labelNames } from './labels';
 import { limitBook, type LimitBook } from './limits';
@@ -125,7 +127,7 @@ export async function groupTabs(
   }
 
   const me = forUser.user._id;
-  const [goal, budgets, privateNotes, members, passkeys, pushDevices, notifications, transfers, entries, book, changes, labels, labelsOf] = await Promise.all([
+  const [goal, budgets, privateNotes, members, passkeys, pushDevices, notifications, transfers, entries, book, changes, labels, labelsOf, cardOf, cardTabs] = await Promise.all([
     SavingsGoal.findOne({ groupId }).populate<{ updatedBy: { name: string } | null }>('updatedBy', 'name').lean(),
     Budget.find({ groupId }).lean(),
     // R82 AC2: the caller's OWN private notes only — never anyone else's.
@@ -142,10 +144,15 @@ export async function groupTabs(
     Change.find({ groupId }).sort({ at: -1, _id: -1 }).lean(),
     Label.find({ groupId, deletedAt: null }).sort({ nameLower: 1 }).lean(), // v22.0 (R114 AC14)
     labelNames(expenses),
+    cardFor(me, expenses), // v26.0 (R122 AC23): only as this person may see them
+    myCardsTabs(groupId, me),
   ]);
   return [
     // Only here: the family sheet for the Google script keeps its columns (§42.1).
-    { ...expensesSheet, headers: [...expensesSheet.headers, 'Labels'], types: [...expensesSheet.types, 'text'], rows: expensesSheet.rows.map((r, i) => [...r, labelsOf(expenses[i]!) ?? '']) },
+    { ...expensesSheet, headers: [...expensesSheet.headers, 'Labels', 'Refund', 'Refund on', 'Card'], types: [...expensesSheet.types, 'text', 'money', 'date', 'text'], rows: expensesSheet.rows.map((r, i) => {
+      const e = expenses[i]!;
+      return [...r, labelsOf(e) ?? '', e.refund?.amount ?? null, e.refund ? toIsoDate(e.refund.date) : null, cardText(cardOf(e))];
+    }) },
     summary,
     salaryPlan,
     activity,
@@ -160,6 +167,7 @@ export async function groupTabs(
     labelsTab(labels, expenses, isCounted),
     { ...shared, name: 'Shared notes' },
     privateNotesTab(privateNotes),
+    ...cardTabs,
     membersTab(members),
     myAccountTab(forUser.user, passkeys, pushDevices),
     notificationsTab(notifications),
@@ -524,6 +532,7 @@ const KIND_LABELS: Record<NotificationKind, string> = {
   owner: 'New owner',
   transfer: 'Transfer',
   expense: 'Expense in your name',
+  card: 'Card',
 };
 
 /** "21 Dec 2026, 9:00 am" in IST. */

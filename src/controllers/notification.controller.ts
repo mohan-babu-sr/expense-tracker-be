@@ -14,7 +14,7 @@ export const NOTIFICATION_PAGE = 30;
 
 /** The filter chips → kinds (design §44.2). */
 const KINDS_OF: Readonly<Record<Exclude<NotificationFilter, 'all' | 'unread'>, NotificationKind[]>> = {
-  payments: ['upcoming', 'regular'],
+  payments: ['upcoming', 'regular', 'card'],
   budgets: ['budget', 'limit', 'recap', 'transfer', 'expense'],
   group: ['join', 'owner'],
 };

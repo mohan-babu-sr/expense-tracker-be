@@ -1,5 +1,6 @@
 import { Schema, Types, model } from 'mongoose';
 import { toIsoDate } from '../services/date-utils';
+import { round2 } from '../services/money';
 import { toJsonOptions } from './to-json';
 
 export const PAYMENT_METHODS = ['Cash', 'UPI', 'Card', 'NetBanking', 'Other'] as const;
@@ -39,12 +40,24 @@ export interface IExpense {
   batch?: { id: Types.ObjectId; by: Types.ObjectId };
   /** v22.0 (R114): at most 5; missing without labels. May hold labels deleted a moment ago (services/labels.ts). */
   labelIds?: Types.ObjectId[];
+  /** v26.0 (R122): the credit card it was paid with; only with `paymentMethod` Card. Missing = another card. */
+  cardId?: Types.ObjectId;
+  /** v26.0 (R123): what came back. `amount` above is already what is left, so every sum stays right; the full price is `fullPrice`. */
+  refund?: { amount: number; date: Date };
 }
+
+/** What was paid, before a refund. */
+export const fullPrice = (e: Pick<IExpense, 'amount' | 'refund'>): number => round2(e.amount + (e.refund?.amount ?? 0));
 
 const expenseSchema = new Schema<IExpense>(
   {
     groupId: { type: Schema.Types.ObjectId, ref: 'Group', required: true },
-    amount: { type: Number, required: true, min: 0.01 },
+    // 0 only when all of it came back (R123).
+    amount: {
+      type: Number,
+      required: true,
+      validate: { validator(v: number) { return v >= 0.01 || (v === 0 && !!(this as { refund?: unknown }).refund); }, message: 'Amount must be greater than 0' },
+    },
     categoryId: { type: Schema.Types.ObjectId, ref: 'Category', required: true },
     date: { type: Date, required: true },
     merchant: { type: String, trim: true, maxlength: 50 },
@@ -54,6 +67,11 @@ const expenseSchema = new Schema<IExpense>(
     deletedAt: { type: Date, default: null },
     batch: {
       type: new Schema({ id: Schema.Types.ObjectId, by: Schema.Types.ObjectId }, { _id: false }),
+      default: undefined,
+    },
+    cardId: { type: Schema.Types.ObjectId, ref: 'Card', default: undefined },
+    refund: {
+      type: new Schema({ amount: { type: Number, required: true, min: 0.01 }, date: { type: Date, required: true } }, { _id: false }),
       default: undefined,
     },
     labelIds: { type: [Schema.Types.ObjectId], ref: 'Label', default: undefined }, // no default: Mongoose would store [] on every expense
@@ -67,6 +85,9 @@ const expenseSchema = new Schema<IExpense>(
         if (ret.date instanceof Date) ret.date = toIsoDate(ret.date); // API sends YYYY-MM-DD
         delete ret.deletedAt; // internal: clients only ever see active expenses
         delete ret.batch; // internal: only Add several's Undo uses it
+        delete ret.cardId; // v26.0: who may see the card is decided in services/card-names.ts, never here
+        const refund = ret.refund as { amount: number; date: Date } | undefined;
+        if (refund) ret.refund = { amount: refund.amount, date: toIsoDate(refund.date) };
         ret.labelIds = ((ret.labelIds as unknown[] | undefined) ?? []).map(String);
         // R23 AC5 (v13.4, design §23.1): is the payer still an active member of THIS group?
         const user = ret.user as Record<string, unknown> | null | undefined;
@@ -108,6 +129,8 @@ expenseSchema.index({ groupId: 1, merchant: 1 });
 expenseSchema.index({ groupId: 1, userId: 1, date: -1 });
 // v22.0 (R114): one label over all dates. Partial: expenses without labels take no room in it.
 expenseSchema.index({ groupId: 1, labelIds: 1, date: -1 }, { partialFilterExpression: { labelIds: { $exists: true } } });
+// v26.0 (R122): one card's expenses.
+expenseSchema.index({ cardId: 1, date: -1 }, { partialFilterExpression: { cardId: { $exists: true } } });
 // T41: MongoDB permanently removes soft-deleted expenses 30 days after deletion. Partial = only documents whose
 // deletedAt is a real date are indexed, so active expenses (null) can never expire.
 expenseSchema.index(

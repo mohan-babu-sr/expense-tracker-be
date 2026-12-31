@@ -3,7 +3,7 @@ import { Types } from 'mongoose';
 import { groupIdOf } from '../middleware/auth';
 import { Change, type ChangeAction, type ChangeLine, type IChange, type LineKey, type LineValue } from '../models/change.model';
 import { Category } from '../models/category.model';
-import { PAYMENT_METHOD_LABELS, type IExpense } from '../models/expense.model';
+import { PAYMENT_METHOD_LABELS, fullPrice, type IExpense } from '../models/expense.model';
 import { User } from '../models/user.model';
 import { alert } from './alerts';
 import { MONTH_NAMES, currentMonth, toIsoDate } from './date-utils';
@@ -49,7 +49,7 @@ export const withFacts = (changes: ChangeLine[], now: Facts): ChangeLine[] => [.
 /** "3 days before" / "Off". */
 export const remindText = (days: number | undefined) => (days ? `${days} ${days === 1 ? 'day' : 'days'} before` : 'Off');
 
-type ExpenseLike = Pick<IExpense, 'amount' | 'date' | 'categoryId' | 'userId' | 'merchant' | 'note' | 'paymentMethod' | 'labelIds'>;
+type ExpenseLike = Pick<IExpense, 'amount' | 'date' | 'categoryId' | 'userId' | 'merchant' | 'note' | 'paymentMethod' | 'labelIds' | 'refund'>;
 
 /** Names of the categories these expenses have. */
 export async function categoryNames(ids: Iterable<unknown>): Promise<(id: unknown) => string> {
@@ -59,7 +59,9 @@ export async function categoryNames(ids: Iterable<unknown>): Promise<(id: unknow
 }
 
 export const expenseFacts = (e: ExpenseLike, nameOf: (id: unknown) => string): Facts => ({
-  amount: e.amount,
+  // v26.0 (R123): the full price, so a refund is its own line. The card is never named here (R122 AC23).
+  amount: fullPrice(e),
+  refund: e.refund?.amount,
   shop: e.merchant,
   date: toIsoDate(e.date),
   category: nameOf(e.categoryId),
@@ -103,9 +105,9 @@ export interface ChangeView {
 }
 
 const PEOPLE: readonly LineKey[] = ['paidBy', 'from', 'to', 'addedBy'];
-const MONEY: readonly LineKey[] = ['amount', 'target'];
+const MONEY: readonly LineKey[] = ['amount', 'refund', 'target'];
 const LABELS: Record<LineKey, string> = {
-  amount: 'Amount', date: 'Date', dueDate: 'Due date', paidBy: 'Paid by', from: 'From', to: 'To', addedBy: 'Added by',
+  amount: 'Amount', refund: 'Refund', date: 'Date', dueDate: 'Due date', paidBy: 'Paid by', from: 'From', to: 'To', addedBy: 'Added by',
   shop: 'Shop', category: 'Category', payment: 'Payment method', note: 'Note', reason: 'For', source: 'From', name: 'Name',
   target: 'Target', targetMonth: 'Target month', every: 'Repeats', starts: 'Starts', ends: 'Ends', dueDay: 'Due day', remind: 'Reminder',
   repeat: 'Repeats', outcome: 'Expense', month: 'Month', labels: 'Labels', firstDay: 'First day', lastDay: 'Last day',

@@ -2,6 +2,7 @@ import type { Types } from 'mongoose';
 import { Expense, PAYMENT_METHOD_LABELS } from '../models/expense.model';
 import type { ICategory } from '../models/category.model';
 import { currentMonth, monthRange, parseIsoDate, addDays, toIsoDate, todayIso } from './date-utils';
+import { cardFor, cardText } from './card-names';
 import type { BuiltExpenseFilter } from './filter-builder';
 import { labelNames } from './labels';
 import { round2 } from './money';
@@ -31,6 +32,8 @@ export async function expenseSheet(
   period: { from: string | null; to: string | null } | null,
   excluded: Types.ObjectId | null,
   groupName: string,
+  /** Who exports: cards are named only as this person may see them (R122 AC3). */
+  viewer: Types.ObjectId,
 ): Promise<{ tab: ReportTab; filePart: string } | null> {
   // lean(): plain objects, no Mongoose document overhead — faster for thousands of rows.
   const expenses = await Expense.find(filter)
@@ -39,7 +42,7 @@ export async function expenseSheet(
     .populate<{ user: { name: string } | null }>('user', 'name')
     .lean();
   if (!expenses.length) return null;
-  const labelsOf = await labelNames(expenses); // R114 AC14
+  const [labelsOf, cardOf] = await Promise.all([labelNames(expenses), cardFor(viewer, expenses)]); // R114 AC14
 
   // An open end shows the first / last expense's day: "from the start" says nothing useful in a file.
   const from = period?.from ?? toIsoDate(expenses[expenses.length - 1].date);
@@ -65,8 +68,8 @@ export async function expenseSheet(
         [count, totals, ...(notCounted.length ? [`Not counted ${moneyFmt.format(sum(notCounted))}`] : [])].join(' · '),
         `Exported on ${nowFmt.format(new Date())}`,
       ],
-      headers: ['Date', 'Shop / Merchant', 'Category', 'Paid by', 'Payment method', 'Counted', 'Amount', 'Note', 'Labels'],
-      types: ['date', 'text', 'text', 'text', 'text', 'text', 'money', 'text', 'text'],
+      headers: ['Date', 'Shop / Merchant', 'Category', 'Paid by', 'Payment method', 'Counted', 'Amount', 'Note', 'Labels', 'Refund', 'Refund on', 'Card'],
+      types: ['date', 'text', 'text', 'text', 'text', 'text', 'money', 'text', 'text', 'money', 'date', 'text'],
       totalColumn: 6,
       rows: expenses.map((e) => [
         toIsoDate(e.date),
@@ -78,6 +81,9 @@ export async function expenseSheet(
         e.amount,
         e.note ?? '',
         labelsOf(e) ?? '',
+        e.refund?.amount ?? null, // R123: Amount is what is left
+        e.refund ? toIsoDate(e.refund.date) : null,
+        cardText(cardOf(e)),
       ]),
     },
   };

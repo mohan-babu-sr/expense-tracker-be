@@ -22,6 +22,8 @@ import type {
   JoinRequestBody,
   LeaveGroupBody,
 } from '../validators/account.schema';
+import { Card } from '../models/card.model';
+import { unpaidCards } from '../services/card-bills';
 import { userMe } from './auth.controller';
 
 /*
@@ -30,9 +32,25 @@ import { userMe } from './auth.controller';
  * Join request: pending accounts only (an active member → 409).
  */
 
+/** v26.0 (R122 AC16): only for the person themself, never in the admin's preview. `cards` = not paid yet; `closesCards` = others lose one. */
+async function withMyCards(user: UserDoc) {
+  const [plan, cards, shared] = await Promise.all([
+    groupExitPlan(user),
+    unpaidCards(user.groupId, user._id),
+    Card.exists({ groupId: user.groupId, ownerId: user._id, removedAt: null }),
+  ]);
+  return { ...plan, cards, closesCards: !!shared };
+}
+
+/** Checked here too: an older app doesn't know about cards. */
+async function assertCardsPaid(user: UserDoc): Promise<void> {
+  const cards = await unpaidCards(user.groupId, user._id);
+  if (cards.length) throw new HttpError(409, 'Pay your cards first', undefined, { code: 'CARDS_NOT_PAID', cards });
+}
+
 /** GET /api/me/delete-preview — what deleting will do, in the words the sheet shows (R80 AC1). */
 export async function getDeletePreview(req: Request, res: Response): Promise<void> {
-  res.json(await groupExitPlan(req.user!));
+  res.json(await withMyCards(req.user!));
 }
 
 /**
@@ -59,6 +77,7 @@ async function confirmIdentity(req: Request, res: Response, user: UserDoc, body:
 export async function deleteAccount(req: Request, res: Response): Promise<void> {
   const user = req.user!;
   await confirmIdentity(req, res, user, req.body as DeleteAccountBody);
+  await assertCardsPaid(user);
   await deleteMyAccount(user);
   clearSessionCookie(res);
   res.status(204).end();
@@ -104,7 +123,7 @@ export async function exportMyData(req: Request, res: Response): Promise<void> {
 
 /** GET /api/me/leave-preview — the same plan as the delete preview (who takes over, or the group goes). */
 export async function getLeavePreview(req: Request, res: Response): Promise<void> {
-  res.json(await groupExitPlan(req.user!));
+  res.json(await withMyCards(req.user!));
 }
 
 /**
@@ -121,6 +140,7 @@ export async function leaveMyGroup(req: Request, res: Response): Promise<void> {
   } else if ((await groupExitPlan(user)).lastMember) {
     throw new HttpError(400, 'Enter your PIN', { pin: 'Enter your PIN' });
   }
+  await assertCardsPaid(user);
   await leaveGroup(user, 'left');
   res.json(await userMe(user, null));
 }

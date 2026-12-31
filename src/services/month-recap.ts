@@ -3,9 +3,13 @@ import { Category } from '../models/category.model';
 import { Expense } from '../models/expense.model';
 import { PushLog } from '../models/push-log.model';
 import { forEachGroupWithDevices, mapLimit, SEND_AT_ONCE } from './batch';
-import { getBudgetStatuses } from './budget-status';
+import { getBudgetStatuses, type BudgetStatuses } from './budget-status';
 import { countedIn, excludedCategoryOf, notCountedOnly } from './counted';
 import { MONTH_NAMES, addMonths, monthRange, todayIso } from './date-utils';
+import { SavingsGoal } from '../models/savings-goal.model';
+import { limitBook } from './limits';
+import { getSavings } from './savings';
+import { FORMER_MEMBER } from './transfers';
 import { isPlanMonth, monthPlan, planStartOf, round2, spentByMonth } from './plan';
 import { sendOnce, type PushMessage } from './push';
 import { rupees } from './due-reminders';
@@ -35,6 +39,11 @@ export interface MonthRecap {
 
 /** Recap of `month` for a group, or null when the month had no expenses. */
 export async function monthRecap(groupId: Types.ObjectId, month: string): Promise<MonthRecap | null> {
+  return (await recapWithBudgets(groupId, month))?.recap ?? null;
+}
+
+/** Also hands on what `fullRecap` needs, so the budgets are worked out once. */
+async function recapWithBudgets(groupId: Types.ObjectId, month: string): Promise<{ recap: MonthRecap; budgets: BudgetStatuses; prevSpent: number } | null> {
   const prev = addMonths(month, -1);
   const { start, end } = monthRange(month);
   const excluded = await excludedCategoryOf(groupId); // R42 AC4: totals and top category leave it out
@@ -61,7 +70,7 @@ export async function monthRecap(groupId: Types.ObjectId, month: string): Promis
   const budgetName = (b: { id: string; category: unknown }) =>
     b.category ? ((b.category as { name?: string }).name ?? 'A category') + ' budget' : 'Group limits';
 
-  return {
+  const recap: MonthRecap = {
     month,
     spent,
     changePct: prevSpent > 0 ? Math.round(((spent - prevSpent) / prevSpent) * 1000) / 10 : null,
@@ -78,6 +87,94 @@ export async function monthRecap(groupId: Types.ObjectId, month: string): Promis
               (await Category.findById(excluded, 'name').lean<{ name: string }>())?.name ?? 'Not counted',
           }
         : null,
+  };
+  return { recap, budgets, prevSpent: round2(prevSpent) };
+}
+
+/** One useful next step, in the recap of the month that has just ended (R121 AC13, design §80.5). */
+export type RecapIdea = { kind: 'budgets' } | { kind: 'budget'; category: { id: string; name: string }; amount: number } | { kind: 'goal' };
+
+/** The recap in four pages — v25.0, R121 AC11–AC13. The old fields stay for apps that are not updated yet. */
+export interface FullRecap extends MonthRecap {
+  /** The month before; 0 = no expenses then. */
+  prevSpent: number;
+  /** Saved in the month before; null before the plan start. */
+  prevSaved: number | null;
+  /** All members' limits together, with the month's transfers; null without limits. */
+  limits: { total: number; left: number } | null;
+  /** The five biggest. */
+  categories: { category: unknown; amount: number }[];
+  /** The category with the biggest difference to the month before; null without one. */
+  biggestChange: { name: string; now: number; before: number } | null;
+  members: { id: string | null; name: string; spent: number; limit: number | null; left: number | null }[];
+  /** The month that has just ended: only then `goal` and `idea`, because they speak of today. */
+  isLatest: boolean;
+  goal: { name: string; target: number; saved: number } | null;
+  idea: RecapIdea | null;
+}
+
+/** A category is worth a budget from this share of the month on. */
+const IDEA_SHARE = 0.05;
+
+export async function fullRecap(groupId: Types.ObjectId, month: string, { today, isOwner }: { today: string; isOwner: boolean }): Promise<FullRecap | null> {
+  const base = await recapWithBudgets(groupId, month);
+  if (!base) return null;
+  const { recap, budgets, prevSpent } = base;
+  const prev = addMonths(month, -1);
+  const isLatest = month === addMonths(today.slice(0, 7), -1);
+  const excluded = await excludedCategoryOf(groupId);
+  const [rows, book, planStart, goalDoc] = await Promise.all([
+    Expense.aggregate<{ _id: { month: string; category: Types.ObjectId }; amount: number }>([
+      { $match: countedIn(groupId, monthRange(prev).start, monthRange(month).end, excluded) },
+      { $group: { _id: { month: { $dateToString: { format: '%Y-%m', date: '$date' } }, category: '$categoryId' }, amount: { $sum: '$amount' } } },
+    ]),
+    isLatest ? limitBook(groupId) : null,
+    planStartOf(groupId),
+    isLatest ? SavingsGoal.findOne({ groupId }, 'name target').lean() : null,
+  ]);
+
+  const spentIn = new Map<string, { now: number; before: number }>();
+  for (const { _id, amount } of rows) {
+    const id = String(_id.category);
+    const c = spentIn.get(id) ?? { now: 0, before: 0 };
+    spentIn.set(id, c);
+    c[_id.month === month ? 'now' : 'before'] += amount;
+  }
+  const docs = new Map((await Category.find({ _id: { $in: [...spentIn.keys()] } })).map((c) => [c.id as string, c]));
+  const nameOf = (id: string) => docs.get(id)?.name ?? 'Other';
+  const biggestFirst = [...spentIn].filter(([, c]) => c.now > 0).sort((a, b) => b[1].now - a[1].now);
+  const [change] = [...spentIn].sort((a, b) => Math.abs(b[1].now - b[1].before) - Math.abs(a[1].now - a[1].before));
+
+  const members: FullRecap['members'] = budgets.members
+    .filter((m) => m.spent > 0 || m.limit !== null)
+    .map((m) => ({ id: m.user.id, name: m.user.name, spent: m.spent, limit: m.limit, left: m.balance }));
+  // Someone who left and had no limit is not among the members, but their money is in the total.
+  const others = round2(recap.spent - members.reduce((s, m) => s + m.spent, 0));
+  if (others > 0) members.push({ id: null, name: FORMER_MEMBER, spent: others, limit: null, left: null });
+
+  let idea: RecapIdea | null = null;
+  if (isLatest && book) {
+    const withBudget = new Set(book.categoriesIn(today.slice(0, 7)));
+    const free = biggestFirst.find(([id, c]) => docs.has(id) && !withBudget.has(id) && c.now >= recap.spent * IDEA_SHARE);
+    if (recap.overBudget.length || recap.overMembers.length) idea = { kind: 'budgets' };
+    else if (isOwner && free) idea = { kind: 'budget', category: { id: free[0], name: nameOf(free[0]) }, amount: round2(free[1].now) };
+    else if (!goalDoc && isPlanMonth(planStart, month)) idea = { kind: 'goal' };
+  }
+
+  return {
+    ...recap,
+    prevSpent,
+    prevSaved: isPlanMonth(planStart, prev) ? (await monthPlan(groupId, prev)).actual : null,
+    limits: budgets.overall ? { total: budgets.overall.budget, left: round2(budgets.overall.budget - budgets.overall.spent) } : null,
+    categories: biggestFirst.slice(0, 5).map(([id, c]) => ({ category: docs.get(id)?.toJSON() ?? null, amount: round2(c.now) })),
+    biggestChange:
+      prevSpent > 0 && change && round2(Math.abs(change[1].now - change[1].before)) >= 1
+        ? { name: nameOf(change[0]), now: round2(change[1].now), before: round2(change[1].before) }
+        : null,
+    members,
+    isLatest,
+    goal: goalDoc ? { name: goalDoc.name, target: goalDoc.target, saved: (await getSavings(groupId)).overall } : null,
+    idea,
   };
 }
 

@@ -14,6 +14,7 @@ import { round2 } from '../services/money';
 import { isSalaryMissing } from '../services/plan';
 import { type ExpenseBatchBody, type ExpenseBody, newExpenseBodySchema } from '../validators/expense.schema';
 import { activeIn } from '../services/members';
+import { CARD_NOT_USABLE, usableCards } from '../services/card-names';
 import { labelsInUse } from '../services/labels';
 import { tripAlertsAfterResponse } from '../services/trip-alerts';
 
@@ -37,6 +38,7 @@ interface Row {
     paymentMethod?: string;
     userId: string;
     labelIds?: Types.ObjectId[];
+    cardId?: Types.ObjectId;
     batch: { id: Types.ObjectId; by: Types.ObjectId };
   };
 }
@@ -99,10 +101,12 @@ export async function createExpenseBatch(req: Request, res: Response): Promise<v
   // Categories of this group and active members only (the same rules as one Add, checked once per id).
   const categoryIds = [...new Set(parsed.map((p) => p.row.categoryId))];
   const userIds = [...new Set(parsed.map((p) => p.row.userId ?? me))];
-  const [categories, users, labels] = await Promise.all([
+  const cardOf = (row: ExpenseBody) => (row.paymentMethod === 'Card' && row.cardId) || null;
+  const [categories, users, labels, cards] = await Promise.all([
     Category.find({ _id: { $in: categoryIds }, groupId }, { _id: 1 }).lean(),
     User.find({ _id: { $in: userIds }, ...activeIn(groupId) }, { _id: 1, name: 1 }).lean<{ _id: Types.ObjectId; name: string }[]>(),
     labelsInUse(groupId, parsed.flatMap((p) => p.row.labelIds ?? [])),
+    usableCards(groupId, req.user!._id, parsed.flatMap((p) => cardOf(p.row) ?? [])),
   ]);
   const knownCategory = new Set(categories.map((c) => String(c._id)));
   const memberName = new Map(users.map((u) => [String(u._id), u.name]));
@@ -110,6 +114,10 @@ export async function createExpenseBatch(req: Request, res: Response): Promise<v
     if (!knownCategory.has(row.categoryId)) errors.push({ index, field: 'categoryId', message: 'Category not found' });
     if (!memberName.has(row.userId ?? me)) errors.push({ index, field: 'userId', message: 'Not a member of this group' });
     if (row.labelIds?.some((id) => !labels.has(id))) errors.push({ index, field: 'labelIds', message: 'Label not found. It may have been deleted' });
+  }
+  for (const { index, row } of parsed) {
+    const card = cardOf(row);
+    if (card && !cards.has(card)) errors.push({ index, field: 'cardId', message: CARD_NOT_USABLE });
   }
   if (errors.length) {
     errors.sort((a, b) => a.index - b.index);
@@ -132,6 +140,7 @@ export async function createExpenseBatch(req: Request, res: Response): Promise<v
       userId: row.userId ?? me,
       // v24.0 (R119 AC10); none = no field, as for a single Add
       ...(row.labelIds?.length && { labelIds: [...new Set(row.labelIds)].map((id) => new Types.ObjectId(id)) }),
+      ...(cardOf(row) && { cardId: new Types.ObjectId(cardOf(row)!) }), // v26.0 (R122)
       batch,
     },
   }));

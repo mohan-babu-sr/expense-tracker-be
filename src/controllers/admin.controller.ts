@@ -14,6 +14,7 @@ import { removeSubscriptionsOf } from '../services/push';
 import { createGroup } from '../services/group.service';
 import { keepLimitOf } from '../services/limits';
 import { ensureOwner } from '../services/owner';
+import { closeCardsOf } from '../services/card-close';
 import { approveRequest, deleteGroupData, deleteMyAccount, groupExitPlan, rejectRequest, removeAccount, type GroupExitPlan } from '../services/account';
 import { accountDeletedNotice } from '../services/mail-templates';
 import { sendMail } from '../services/mailer';
@@ -246,6 +247,7 @@ export async function adminUpdateUser(req: Request, res: Response): Promise<void
   await saveUser(user);
   if (leftGroup) {
     await MonthNote.deleteMany({ groupId: leftGroup, ownerId: user._id });
+    if (leftGroup) await closeCardsOf(user, leftGroup, 'taken-out'); // v26.0 (R122 AC19)
     await Notification.deleteMany({ userId: user._id }); // R89 AC8: names and amounts of the old group
     await ensureOwner(leftGroup, 'moved', user.name); // v17.6 (R81 AC6): the old group keeps an owner
   }
@@ -354,7 +356,7 @@ export async function adminDeleteUser(req: Request, res: Response): Promise<void
     throw new HttpError(409, `${user.name} is now the last member of ${plan.groupName}. Please look again.`);
   }
   const email = user.email;
-  if (user.status === 'active') await deleteMyAccount(user);
+  if (user.status === 'active') await deleteMyAccount(user, 'taken-out');
   else await removeAccount(user);
   if (email) void sendMail(accountDeletedNotice(email, env.MAIL_FROM_EMAIL), { required: false });
   res.status(204).end();

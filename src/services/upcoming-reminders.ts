@@ -4,6 +4,7 @@ import type { UserDoc } from '../models/user.model';
 import { forEachGroupWithDevices, mapLimit, SEND_AT_ONCE } from './batch';
 import { addDays, parseIsoDate, toIsoDate, todayIso } from './date-utils';
 import { DAY_MS, MAX_DAYS_BEFORE, OVERDUE_WINDOW_DAYS, remindOf, type DueItem, type ReminderSource } from './due-reminders';
+import { remindCards } from './card-reminders';
 import { REGULAR, regularItemsDue } from './regular-reminders';
 import { finishLeftovers } from './upcoming-done';
 import { openIn } from './coming-up';
@@ -73,6 +74,13 @@ async function remindUser(user: UserDoc, due: [ReminderSource, DueItem[]][], dry
     told = true;
     if (dryRun) summary.preview!.push({ userId: user.id as string, title: message.title, body: message.body, url: message.url });
   }
+  // v26.0 (R122 AC20): only their own cards; one message per card.
+  const cards = await remindCards(user, summary.date, dryRun);
+  summary.sent += cards.sent;
+  summary.failed += cards.failed;
+  summary.removed += cards.removed;
+  if (cards.messages.length) told = true;
+  if (dryRun) summary.preview!.push(...cards.messages.map(({ title, body, url }) => ({ userId: user.id as string, title, body, url })));
   if (told) summary.notified++;
   else summary.skipped++;
 }

@@ -11,12 +11,12 @@ import { addDays, addMonths, currentMonth, daysInMonth, monthRange, todayIso } f
 import type { DashboardQuery, RecapQuery, YearQuery } from '../validators/dashboard.schema';
 import { env } from '../config/env';
 import { HttpError } from '../middleware/error-handler';
-import { monthRecap, recapMonthFor } from '../services/month-recap';
+import { fullRecap, recapMonthFor } from '../services/month-recap';
+import { fileSlug, toXlsx } from '../services/xlsx';
+import { yearDetails, yearSavings, yearTabs } from '../services/year';
+import { Group } from '../models/group.model';
 import { round2 } from '../services/money';
 import { getInsights, getRunningTotals, getSetup } from '../services/insights';
-
-/** How far back `?month=` may go (R84 AC7): the Notifications list keeps rows 90 days. */
-const RECAP_MONTHS_BACK = 3;
 
 /**
  * GET /api/dashboard/recap — last month's recap while today is the 1st–7th (R32 AC2, design §18.7);
@@ -26,16 +26,11 @@ export async function getRecap(req: Request, res: Response): Promise<void> {
   const { date, month: asked } = req.query as RecapQuery;
   if (date && !env.PUSH_DRY_RUN) throw new HttpError(400, '`date` is only allowed on a test server');
   const today = date ?? todayIso();
-  // v17.9 (R84 AC7, design §44.1): `?month=` = the recap notification's link → that month, any day of the month,
-  // for the 3 months before this one (the list keeps rows 90 days). Without it: as before (old cached apps).
-  if (asked) {
-    const thisMonth = today.slice(0, 7);
-    if (asked >= thisMonth || asked < addMonths(thisMonth, -RECAP_MONTHS_BACK)) {
-      throw new HttpError(400, `A recap is only there for the ${RECAP_MONTHS_BACK} months before this one`);
-    }
-  }
+  // v17.9 (R84 AC7, design §44.1): `?month=` = that month, any day; v25.0 (R121 AC14): every finished month, not only the
+  // last three. Without it: as before (old cached apps).
+  if (asked && asked >= today.slice(0, 7)) throw new HttpError(400, 'A recap is there once the month has ended');
   const month = asked ?? recapMonthFor(today);
-  const recap = month ? await monthRecap(groupIdOf(req), month) : null;
+  const recap = month ? await fullRecap(groupIdOf(req), month, { today, isOwner: req.user!.role === 'owner' }) : null;
   if (!recap) {
     res.status(204).end();
     return;
@@ -68,6 +63,28 @@ export async function getDashboardYear(req: Request, res: Response): Promise<voi
     return { month, amount: round2(spent.get(month) ?? 0) };
   });
   res.json({ year, months, earlier: !!earlier });
+}
+
+/** GET /api/dashboard/year/details?year= — R121 (v25.0): the Year page. Nothing in it comes from the plan. */
+export async function getYearDetails(req: Request, res: Response): Promise<void> {
+  res.json(await yearDetails(groupIdOf(req), (req.query as YearQuery).year));
+}
+
+/** GET /api/dashboard/year/savings?year= — R121 AC8: the page asks after Face ID or the PIN. */
+export async function getYearSavings(req: Request, res: Response): Promise<void> {
+  res.json(await yearSavings(groupIdOf(req), (req.query as YearQuery).year));
+}
+
+/** GET /api/dashboard/year/export?year= — R121 AC10: Months, Categories, People. */
+export async function getYearExport(req: Request, res: Response): Promise<void> {
+  const groupId = groupIdOf(req);
+  const { year } = req.query as YearQuery;
+  const [details, group] = await Promise.all([yearDetails(groupId, year), Group.findById(groupId, 'name').lean()]);
+  if (!details.total) throw new HttpError(404, 'There is nothing to export');
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.setHeader('Content-Disposition', `attachment; filename="expense-tracker-${fileSlug(group?.name ?? '')}-${year}.xlsx"`);
+  res.setHeader('Cache-Control', 'no-store');
+  res.send(toXlsx(yearTabs(details)));
 }
 
 /** GET /api/me/setup — R52 AC2: which Get started steps are already done. */
