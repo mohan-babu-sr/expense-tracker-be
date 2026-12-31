@@ -26,6 +26,9 @@ export interface IRegularItem {
   dueDay?: number | null;
   /** R92 AC1: days before the due day, for the whole group; 0 = Off. */
   remindDays?: RemindDays;
+  /** v26.2 (R126 AC12): ticked as paid by the daily run on the due day, from `autoFrom` on (the day it was switched on). */
+  auto?: boolean;
+  autoFrom?: Date | null;
   /**
    * `YYYY-MM` — no entries are ever created before this month (R18 AC5 v13.3): set to the current month when the
    * item is created or its schedule changes, so closed months keep what they had. null = items from before v13.3.
@@ -46,6 +49,8 @@ const regularItemSchema = new Schema<IRegularItem>(
     note: { type: String, trim: true, maxlength: 200 },
     dueDay: { type: Number, min: 1, max: 31, default: null },
     remindDays: { type: Number, enum: REMIND_DAYS, default: DEFAULT_REMIND_DAYS },
+    auto: { type: Boolean, default: false },
+    autoFrom: { type: Date, default: null },
     entriesFrom: { type: String, default: null, match: MONTH },
     deletedAt: { type: Date, default: null },
   },
@@ -57,6 +62,7 @@ const regularItemSchema = new Schema<IRegularItem>(
       transform: (doc: unknown, ret: Record<string, unknown>) => {
         toJsonOptions.transform(doc, ret);
         delete ret.deletedAt; // internal
+        delete ret.autoFrom;
         return ret;
       },
     },

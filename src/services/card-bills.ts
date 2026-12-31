@@ -1,4 +1,5 @@
 import { Types } from 'mongoose';
+import { shadeOf } from './card-colours';
 import { Card, CardBill, CardPayment, type CardColour, type CardDoc, type ICard, type ICardBill, type ICardPayment } from '../models/card.model';
 import { Expense, fullPrice, type IExpense } from '../models/expense.model';
 import { closingAfter, firstAfter, nextDay } from './card-dates';
@@ -87,9 +88,9 @@ export const sumsOfOne = async (card: CardLike, today?: string): Promise<CardSum
 export const cardsOf = (groupId: Types.ObjectId, ownerId: Types.ObjectId) => Card.find({ groupId, ownerId, removedAt: null }).sort({ createdAt: 1, _id: 1 });
 
 /** The cards that still have something to pay: they block removing, leaving and deleting (R122 AC16). */
-export async function unpaidCards(groupId: Types.ObjectId | null, ownerId: Types.ObjectId): Promise<{ id: string; name: string; colour: CardColour; left: number }[]> {
+export async function unpaidCards(groupId: Types.ObjectId | null, ownerId: Types.ObjectId): Promise<{ id: string; name: string; colour: CardColour; shade: string; left: number }[]> {
   if (!groupId) return [];
   const cards = await cardsOf(groupId, ownerId);
   const sums = await sumsOf(cards);
-  return cards.flatMap((c, i) => (sums[i]!.owed > 0 ? [{ id: c.id as string, name: c.name, colour: c.colour, left: sums[i]!.owed }] : []));
+  return cards.flatMap((c, i) => (sums[i]!.owed > 0 ? [{ id: c.id as string, name: c.name, colour: c.colour, shade: shadeOf(c), left: sums[i]!.owed }] : []));
 }

@@ -35,6 +35,8 @@ export interface DueItem {
   /** After the amount when it is the only one: the category, or "Regular payment". */
   detail: string;
   remindDays: number;
+  /** Automatic (v26.2, R126 AC10): "will be added to Expenses that day". */
+  auto?: string;
 }
 
 /** One source of reminders: its words, where a tap goes, and the start of its push-log keys. */
@@ -79,7 +81,7 @@ function reminderMessage(source: ReminderSource, items: DueItem[], fresh: DueIte
   const base = { url: source.url(fresh), tag: source.kind, kind: source.kind };
   if (items.length === 1) {
     const [i] = items;
-    return { ...base, title: `${i.title} — ${daysLeftWords(i.daysLeft)}`, body: `${rupees(i.amount)} · ${i.detail}` };
+    return { ...base, title: `${i.title} — ${daysLeftWords(i.daysLeft)}`, body: i.auto && i.daysLeft > 0 ? `${rupees(i.amount)} ${i.auto}` : `${rupees(i.amount)} · ${i.detail}` };
   }
   const total = round2(items.reduce((s, i) => s + i.amount, 0));
   const shown = items.slice(0, MAX_NAMED).map((i) => `${i.title} (${daysLeftWords(i.daysLeft)})`);

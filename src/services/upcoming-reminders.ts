@@ -6,6 +6,8 @@ import { addDays, parseIsoDate, toIsoDate, todayIso } from './date-utils';
 import { DAY_MS, MAX_DAYS_BEFORE, OVERDUE_WINDOW_DAYS, remindOf, type DueItem, type ReminderSource } from './due-reminders';
 import { remindCards } from './card-reminders';
 import { REGULAR, regularItemsDue } from './regular-reminders';
+import { regularMatcher } from './regular-match';
+import { runAutomatic, type AutomaticSummary } from './automatic';
 import { finishLeftovers } from './upcoming-done';
 import { openIn } from './coming-up';
 
@@ -37,6 +39,8 @@ export interface DailySummary {
   removed: number;
   dryRun: boolean;
   preview?: DailyPreview[];
+  /** v26.2 (R126): payments done by themselves, before the reminders. */
+  automatic: AutomaticSummary;
 }
 
 /** Open items of a group in the reminder window, sorted by due date, with days left from `today`. */
@@ -48,6 +52,7 @@ async function dueItemsOfGroup(groupId: Types.ObjectId, today: Date): Promise<Du
   })
     .sort({ dueDate: 1, _id: 1 })
     .populate('category');
+  const inRegular = docs.some((d) => d.auto) ? await regularMatcher(groupId) : () => null;
   return docs.map((d) => {
     const category = (d as unknown as { category?: { name?: string } | null }).category;
     return {
@@ -58,6 +63,7 @@ async function dueItemsOfGroup(groupId: Types.ObjectId, today: Date): Promise<Du
       daysLeft: Math.round((d.dueDate.getTime() - today.getTime()) / DAY_MS),
       detail: category?.name ?? 'Other',
       remindDays: d.remindDays ?? DEFAULT_REMIND_DAYS,
+      ...(d.auto && !d.autoPaused && { auto: inRegular(d) ? 'will be ticked in Plan › Regular that day' : 'will be added to Expenses that day' }),
     };
   });
 }
@@ -87,7 +93,8 @@ async function remindUser(user: UserDoc, due: [ReminderSource, DueItem[]][], dry
 
 export async function runDaily({ dryRun = false, date = todayIso() } = {}): Promise<DailySummary> {
   const today = parseIsoDate(date);
-  const summary: DailySummary = { date, users: 0, notified: 0, skipped: 0, sent: 0, failed: 0, removed: 0, dryRun };
+  const automatic = await runAutomatic({ dryRun, date }); // first, so what it does isn't announced as due
+  const summary: DailySummary = { automatic, date, users: 0, notified: 0, skipped: 0, sent: 0, failed: 0, removed: 0, dryRun };
   if (dryRun) summary.preview = [];
 
   // Active members with at least one device, one group at a time
@@ -101,5 +108,7 @@ export async function runDaily({ dryRun = false, date = todayIso() } = {}): Prom
       remindUser(user, [[UPCOMING, upcoming], [REGULAR, regular]], dryRun, summary),
     );
   });
+  summary.sent += automatic.sent;
+  summary.failed += automatic.failed;
   return summary;
 }

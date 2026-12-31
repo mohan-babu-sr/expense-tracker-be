@@ -1,5 +1,6 @@
 import { Schema, Types, model } from 'mongoose';
 import { toIsoDate } from '../services/date-utils';
+import { PAYMENT_METHODS, type PaymentMethod } from './expense.model';
 import { toJsonOptions } from './to-json';
 
 /** Repeat options (R14 AC1) and how many months each one moves the due date (R14 AC5). */
@@ -52,9 +53,23 @@ export interface IUpcoming {
   tickedAmount?: number;
   /** Only while Mark done is under way (services/upcoming-done.ts): what is still to be made. */
   making?: { tick: boolean; expense?: Record<string, unknown> & { _id: Types.ObjectId }; next?: Record<string, unknown> & { _id: Types.ObjectId } };
+  /** v26.2 (R126, design §83.1): added to Expenses by the daily run on the due day. The next one copies these four. */
+  auto?: boolean;
+  autoPayer?: Types.ObjectId;
+  autoMethod?: PaymentMethod;
+  autoCardId?: Types.ObjectId;
+  /** Its automatic payment was undone: this one is done by hand. */
+  autoPaused?: boolean;
+  /** Why the daily run didn't add it; tried again every morning. */
+  autoWait?: { why: 'salary' | 'similar'; amount?: number };
+  /** Marked done by the daily run; `doneBy` is empty then. */
+  byItself?: boolean;
   /** null = active; set on delete so Undo can restore it (R14 AC4). */
   deletedAt: Date | null;
 }
+
+/** Left out of every answer by itself: a card is only for those who may know it (services/automatic-view.ts adds the rest). */
+const AUTO_FIELDS = ['auto', 'autoPayer', 'autoMethod', 'autoCardId', 'autoPaused', 'autoWait', 'byItself'];
 
 const upcomingSchema = new Schema<IUpcoming>(
   {
@@ -76,6 +91,13 @@ const upcomingSchema = new Schema<IUpcoming>(
     tickedEntryId: { type: Schema.Types.ObjectId, ref: 'RegularEntry' },
     tickedAmount: { type: Number },
     making: { type: Schema.Types.Mixed },
+    auto: { type: Boolean },
+    autoPayer: { type: Schema.Types.ObjectId, ref: 'User' },
+    autoMethod: { type: String, enum: PAYMENT_METHODS },
+    autoCardId: { type: Schema.Types.ObjectId, ref: 'Card' },
+    autoPaused: { type: Boolean },
+    autoWait: { type: { _id: false, why: String, amount: Number }, default: undefined },
+    byItself: { type: Boolean },
     deletedAt: { type: Date, default: null },
   },
   {
@@ -87,7 +109,7 @@ const upcomingSchema = new Schema<IUpcoming>(
       transform: (doc: unknown, ret: Record<string, unknown>) => {
         toJsonOptions.transform(doc, ret);
         if (ret.dueDate instanceof Date) ret.dueDate = toIsoDate(ret.dueDate); // API sends YYYY-MM-DD
-        for (const internal of ['deletedAt', 'dueDay', 'doneBy', 'expenseId', 'nextId', 'tickedEntryId', 'tickedAmount', 'making']) delete ret[internal];
+        for (const internal of ['deletedAt', 'dueDay', 'doneBy', 'expenseId', 'nextId', 'tickedEntryId', 'tickedAmount', 'making', ...AUTO_FIELDS]) delete ret[internal];
         return ret;
       },
     },

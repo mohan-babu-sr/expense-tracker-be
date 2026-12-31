@@ -206,6 +206,10 @@ export interface RegularEntryView {
   dueDate: string | null;
   paidAt: string | null;
   paidBy: NamedUser | null;
+  /** v26.2 (R126 AC12): not paid, and the daily run will tick it on the due day. */
+  auto: boolean;
+  /** The daily run ticked it. */
+  byItself: boolean;
 }
 
 type EntrySource = Pick<IRegularItem, 'name' | 'amount' | 'startMonth' | 'endMonth' | 'every' | 'entriesFrom'> & {
@@ -315,6 +319,8 @@ export async function regularSection(
         dueDate: dueDateOf(i, month),
         paidAt: null,
         paidBy: null,
+        auto: !!i.auto,
+        byItself: false,
       }))
       .sort((a, b) => a.name.localeCompare(b.name));
   }
@@ -333,11 +339,12 @@ const dueDateOf = (item: Pick<IRegularItem, 'dueDay'> | null | undefined, month:
   item?.dueDay ? toIsoDate(dayOfMonth(month, item.dueDay)) : null;
 
 export function toEntryView(
-  e: { _id: Types.ObjectId; itemId: Types.ObjectId; month: string; name: string; amount: number; paidAt: Date | null; paidBy: Types.ObjectId | null },
-  item: Pick<IRegularItem, 'every' | 'dueDay'> | null | undefined,
+  e: { _id: Types.ObjectId; itemId: Types.ObjectId; month: string; name: string; amount: number; paidAt: Date | null; paidBy: Types.ObjectId | null; autoAt?: Date | null },
+  item: Pick<IRegularItem, 'every' | 'dueDay' | 'auto' | 'autoFrom'> | null | undefined,
   payerName: Map<string, string>,
 ): RegularEntryView {
   const by = e.paidBy?.toString();
+  const dueDate = dueDateOf(item, e.month);
   return {
     id: e._id.toString(),
     itemId: e.itemId.toString(),
@@ -345,9 +352,11 @@ export function toEntryView(
     name: e.name,
     amount: e.amount,
     every: item?.every ?? 1,
-    dueDate: dueDateOf(item, e.month),
+    dueDate,
     paidAt: e.paidAt ? e.paidAt.toISOString() : null,
     paidBy: by ? { id: by, name: payerName.get(by) ?? 'Former member' } : null,
+    auto: !!item?.auto && !e.paidAt && !e.autoAt && !!dueDate && (!item.autoFrom || dueDate >= toIsoDate(item.autoFrom)),
+    byItself: !!e.paidAt && !by && e.autoAt?.getTime() === e.paidAt.getTime(),
   };
 }
 

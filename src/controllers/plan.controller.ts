@@ -98,6 +98,8 @@ export async function updateRegularEntry(req: Request, res: Response): Promise<v
     entry.paidAt = new Date();
     entry.paidBy = req.user!._id;
   } else if (paid === false) {
+    // v26.2 (R126 AC12): unticked by hand stays unticked, the daily run has had its turn.
+    if (entry.paidAt) entry.autoAt = new Date();
     entry.paidAt = null;
     entry.paidBy = null;
   }
@@ -107,7 +109,7 @@ export async function updateRegularEntry(req: Request, res: Response): Promise<v
   if (before.paid !== !!entry.paidAt) await logChange(req, { ...row, action: entry.paidAt ? 'paid' : 'unpaid', lines: factsOf({ amount: entry.amount, month: entry.month }) });
 
   const [item, payer] = await Promise.all([
-    RegularItem.findById(entry.itemId, { every: 1, dueDay: 1 }).lean(),
+    RegularItem.findById(entry.itemId, { every: 1, dueDay: 1, auto: 1, autoFrom: 1 }).lean(),
     entry.paidBy ? User.findById(entry.paidBy, { name: 1 }).lean() : null,
   ]);
   const payerName = new Map(payer ? [[payer._id.toString(), payer.name]] : []);

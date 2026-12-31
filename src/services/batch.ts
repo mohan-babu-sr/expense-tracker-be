@@ -46,7 +46,7 @@ export async function forEachGroupWithDevices(
     users += reachable.length;
     if (reachable.length) await onGroup(reachable[0].groupId!, reachable);
   };
-  for await (const user of User.find({ ...filter, groupId: { $ne: null } }).sort({ groupId: 1 }).batchSize(MEMBER_BATCH)) {
+  for await (const user of User.find({ groupId: { $ne: null }, ...filter }).sort({ groupId: 1 }).batchSize(MEMBER_BATCH)) {
     if (current.length && !current[0].groupId!.equals(user.groupId!)) await flush();
     current.push(user);
   }

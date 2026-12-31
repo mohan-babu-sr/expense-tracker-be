@@ -24,10 +24,15 @@ type NewChange = Omit<IChange, 'groupId' | 'byId' | 'at' | 'lines'> & {
 const DUPLICATE_KEY = 11000;
 
 /** After the record is saved, before the answer. */
-export async function logChange(req: Request, { id, lines = [], ...change }: NewChange): Promise<void> {
+export const logChange = (req: Request, change: NewChange): Promise<void> => save({ groupId: groupIdOf(req), byId: req.user!._id }, change);
+
+/** Done by the daily run: "Automatic" (v26.2, R126 AC13). */
+export const logAutomatic = (groupId: Types.ObjectId, change: NewChange): Promise<void> => save({ groupId }, change);
+
+async function save(by: Pick<IChange, 'groupId' | 'byId'>, { id, lines = [], ...change }: NewChange): Promise<void> {
   if (change.action === 'changed' && !lines.length && !change.items?.length) return; // saved without changing anything (AC9)
   try {
-    await Change.create({ ...change, lines, ...(id && { _id: id }), groupId: groupIdOf(req), byId: req.user!._id, at: new Date() });
+    await Change.create({ ...change, lines, ...(id && { _id: id }), ...by, at: new Date() });
   } catch (err) {
     if ((err as { code?: unknown }).code !== DUPLICATE_KEY) await alert('A change could not be listed', err, 'changes');
   }
@@ -105,11 +110,11 @@ export interface ChangeView {
 }
 
 const PEOPLE: readonly LineKey[] = ['paidBy', 'from', 'to', 'addedBy'];
-const MONEY: readonly LineKey[] = ['amount', 'refund', 'target'];
+const MONEY: readonly LineKey[] = ['amount', 'refund', 'target', 'saved'];
 const LABELS: Record<LineKey, string> = {
   amount: 'Amount', refund: 'Refund', date: 'Date', dueDate: 'Due date', paidBy: 'Paid by', from: 'From', to: 'To', addedBy: 'Added by',
   shop: 'Shop', category: 'Category', payment: 'Payment method', note: 'Note', reason: 'For', source: 'From', name: 'Name',
-  target: 'Target', targetMonth: 'Target month', every: 'Repeats', starts: 'Starts', ends: 'Ends', dueDay: 'Due day', remind: 'Reminder',
+  target: 'Target', saved: 'In this goal', goal: 'From goal', auto: 'Automatic', targetMonth: 'Target month', every: 'Repeats', starts: 'Starts', ends: 'Ends', dueDay: 'Due day', remind: 'Reminder',
   repeat: 'Repeats', outcome: 'Expense', month: 'Month', labels: 'Labels', firstDay: 'First day', lastDay: 'Last day',
 };
 
@@ -132,14 +137,14 @@ function valueText(key: LineKey, value: LineValue, nameOf: (id: string) => strin
 
 const ACTION_WORDS: Record<ChangeAction, string> = {
   set: 'set', added: 'added', changed: 'changed', removed: 'removed', deleted: 'deleted', restored: 'restored',
-  paid: 'marked', unpaid: 'marked', done: 'marked', reopened: 'opened',
+  paid: 'marked', unpaid: 'marked', done: 'marked', reopened: 'opened', finished: 'finished',
 };
 
 /** "changed Asha's limit", "marked Internet as paid", "deleted 12 expenses". */
 function whatText(c: IChange, me: string, nameOf: (id: string) => string): string {
   const verb = ACTION_WORDS[c.action];
   const about = c.aboutId?.toString();
-  const by = c.byId.toString();
+  const by = c.byId?.toString();
   const whose = !about ? 'the' : about === me ? 'your' : about === by ? 'their' : `${nameOf(about)}’s`;
   switch (c.thing) {
     case 'limit':
@@ -155,7 +160,7 @@ function whatText(c: IChange, me: string, nameOf: (id: string) => string): strin
     case 'income':
       return `${verb} extra income`;
     case 'goal':
-      return `${verb} the savings goal`;
+      return `${verb} ${c.action === 'added' ? 'a' : 'the'} savings goal${c.action === 'reopened' ? ' again' : ''}`;
     case 'regular':
       return `${verb} the regular payment ${c.name}`;
     case 'regularMonth':
@@ -176,7 +181,7 @@ function whatText(c: IChange, me: string, nameOf: (id: string) => string): strin
 
 /** The part that tells two rows of the same kind apart. */
 const MORE_KEYS: Partial<Record<IChange['thing'], LineKey[]>> = {
-  withdrawal: ['reason'], income: ['source'], goal: ['name'], expense: ['shop', 'date'], upcoming: ['outcome'],
+  withdrawal: ['reason', 'goal'], income: ['source'], goal: ['name'], expense: ['shop', 'date'], upcoming: ['outcome'],
 };
 
 function toView(c: IChange & { _id: Types.ObjectId }, me: string, names: Map<string, string>): ChangeView {
@@ -222,7 +227,7 @@ function toView(c: IChange & { _id: Types.ObjectId }, me: string, names: Map<str
     at: c.at,
     area: c.area,
     action: c.action,
-    who: nameOf(c.byId.toString()),
+    who: c.byId ? nameOf(c.byId.toString()) : 'Automatic',
     what: whatText(c, me, nameOf),
     before,
     after,
@@ -235,7 +240,7 @@ function toView(c: IChange & { _id: Types.ObjectId }, me: string, names: Map<str
 export async function toViews(rows: (IChange & { _id: Types.ObjectId })[], me = ''): Promise<ChangeView[]> {
   const ids = new Set<string>();
   for (const c of rows) {
-    ids.add(c.byId.toString());
+    if (c.byId) ids.add(c.byId.toString());
     if (c.aboutId) ids.add(c.aboutId.toString());
     for (const l of c.lines) if (PEOPLE.includes(l.key)) for (const v of [l.was, l.now]) if (v) ids.add(String(v));
   }

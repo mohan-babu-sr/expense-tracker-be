@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { REMIND_DAYS } from '../models/upcoming.model';
 import { EXTRA_INCOME_SOURCES } from '../models/extra-income.model';
-import { amountSchema, monthSchema, objectIdSchema, optionalTextSchema, pastDateSchema } from './common.schema';
+import { amountSchema, monthSchema, objectIdSchema, optionalTextSchema, pastDateSchema, zeroOrAmount } from './common.schema';
 
 /** `?month=YYYY-MM` (default: current month) — plan endpoints (design §12.4). */
 export const planQuerySchema = z.object({
@@ -48,6 +48,8 @@ export const regularItemBodySchema = z
     // R92 AC1. Left out (an app from before v18.5) → the item keeps what it has.
     dueDay: z.number({ error: 'Choose a day from 1 to 31' }).int().min(1, 'Choose a day from 1 to 31').max(31, 'Choose a day from 1 to 31').nullable().optional(),
     remindDays: z.union(REMIND_DAYS.map((d) => z.literal(d)), { error: 'Remind must be 0, 1, 3 or 7 days' }).optional(),
+    /** v26.2 (R126 AC12). Left out: as it was. */
+    auto: z.boolean().optional(),
   })
   .refine((b) => b.endMonth === null || b.endMonth >= b.startMonth, { message: MONTH_ORDER_MSG, path: ['endMonth'] });
 export type RegularItemBody = z.infer<typeof regularItemBodySchema>;
@@ -70,8 +72,26 @@ export const withdrawalBodySchema = z.object({
     .trim()
     .min(1, 'Reason is required')
     .max(100, 'Reason must be at most 100 characters'),
+  // v26.2 (R127 AC4): the goal, or null = not in a goal. Left out (an older app): only the savings as a whole count.
+  goalId: objectIdSchema.nullable().optional(),
+  /** The goal has done its work. */
+  finish: z.boolean().optional(),
 });
 export type WithdrawalBody = z.infer<typeof withdrawalBodySchema>;
+
+const MORE_THAN_TARGET = { message: 'More than the target', path: ['saved'] };
+
+/** One amount of PUT /savings/goals/amounts: `from` = what the app showed, so a change by somebody else in between is noticed. */
+export const goalAmountsBodySchema = z.object({
+  goals: z
+    .array(z.object({ id: objectIdSchema, from: z.number(), to: zeroOrAmount }))
+    .min(1, 'Nothing to change')
+    .max(10)
+    .refine((all) => new Set(all.map((g) => g.id)).size === all.length, { message: 'Each goal once' }),
+  /** Money shared out: remembered for "As last time". */
+  share: z.boolean().optional(),
+});
+export type GoalAmountsBody = z.infer<typeof goalAmountsBodySchema>;
 
 /**
  * PUT /savings/goal body — R37 AC1, design §19.6. "Not in the past" needs the stored goal (an unchanged, already
@@ -87,6 +107,16 @@ export const savingsGoalBodySchema = z.object({
   targetMonth: monthSchema.nullable().optional().transform((v) => v ?? null),
 });
 export type SavingsGoalBody = z.infer<typeof savingsGoalBodySchema>;
+
+/** POST /savings/goals (v26.2, R127). */
+export const newGoalBodySchema = savingsGoalBodySchema.extend({ saved: zeroOrAmount.default(0) }).refine((b) => b.saved <= b.target, MORE_THAN_TARGET);
+export type NewGoalBody = z.infer<typeof newGoalBodySchema>;
+
+/** PUT /savings/goals/:id. `saved` only when it was changed, with what the app showed before. */
+export const goalBodySchema = savingsGoalBodySchema
+  .extend({ saved: zeroOrAmount.optional(), from: z.number().optional() })
+  .refine((b) => b.saved === undefined || b.saved <= b.target, MORE_THAN_TARGET);
+export type GoalBody = z.infer<typeof goalBodySchema>;
 
 /** POST /savings/extra-income body — R20 AC1. The plan-start check needs the group, so it lives in the controller. */
 export const extraIncomeBodySchema = z.object({

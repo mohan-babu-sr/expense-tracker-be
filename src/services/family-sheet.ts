@@ -11,10 +11,10 @@ import { PushSubscription } from '../models/push-subscription.model';
 import { RegularEntry } from '../models/regular-entry.model';
 import { RegularItem, type IRegularItem } from '../models/regular-item.model';
 import { Salary } from '../models/salary.model';
-import { SavingsGoal } from '../models/savings-goal.model';
 import { Upcoming, type Outcome, type Repeat } from '../models/upcoming.model';
 import { User, type UserRole, type UserStatus } from '../models/user.model';
 import { toViews, type ChangeView } from './changes';
+import { goalsOf, type Goals } from './goals';
 import { excludedCategoryOf } from './counted';
 import { cardFor, cardText } from './card-names';
 import { myCardsTabs } from './card-sheet';
@@ -127,8 +127,8 @@ export async function groupTabs(
   }
 
   const me = forUser.user._id;
-  const [goal, budgets, privateNotes, members, passkeys, pushDevices, notifications, transfers, entries, book, changes, labels, labelsOf, cardOf, cardTabs] = await Promise.all([
-    SavingsGoal.findOne({ groupId }).populate<{ updatedBy: { name: string } | null }>('updatedBy', 'name').lean(),
+  const [goals, budgets, privateNotes, members, passkeys, pushDevices, notifications, transfers, entries, book, changes, labels, labelsOf, cardOf, cardTabs] = await Promise.all([
+    goalsOf(groupId, savings),
     Budget.find({ groupId }).lean(),
     // R82 AC2: the caller's OWN private notes only — never anyone else's.
     MonthNote.find({ groupId, ownerId: me, text: { $ne: '' } }).sort({ month: -1 }).lean(),
@@ -155,8 +155,8 @@ export async function groupTabs(
     }) },
     summary,
     salaryPlan,
-    activity,
-    savingsGoalsTab(goal),
+    savingsActivityTab(savings, goals),
+    savingsGoalsTab(goals),
     budgetsTab(budgets, catOf),
     limitsByMonthTab(book, members, categories),
     transfersTab(transfers),
@@ -271,21 +271,24 @@ async function salaryPlanTab(
 }
 
 /** Extra income + withdrawals merged, newest first (R19 AC5, R20). */
-function savingsActivityTab(savings: Savings): SheetTab {
+/** `goals`: which goal a withdrawal came from (v26.2, R127 AC10); only in Export my data, the Google script's sheet keeps its columns. */
+function savingsActivityTab(savings: Savings, goals?: Goals): SheetTab {
+  const goalName = new Map(goals && [...goals.open, ...goals.finished].map((g) => [g.id, g.name]));
+  const from = (id: string | null) => (goals ? [(id && goalName.get(id)) || ''] : []);
   const rows = [
     ...savings.extraIncome.map((e) => ({
       date: e.date,
-      cells: [e.date, 'Extra income', e.amount, SOURCE_LABELS[e.source] ?? e.source, e.note ?? '', e.recordedBy.name] as Cell[],
+      cells: [e.date, 'Extra income', e.amount, SOURCE_LABELS[e.source] ?? e.source, e.note ?? '', e.recordedBy.name, ...from(null)] as Cell[],
     })),
     ...savings.withdrawals.map((w) => ({
       date: w.date,
-      cells: [w.date, 'Withdrawal', w.amount, w.reason, '', w.recordedBy.name] as Cell[],
+      cells: [w.date, 'Withdrawal', w.amount, w.reason, '', w.recordedBy.name, ...from(w.goalId)] as Cell[],
     })),
   ].sort((a, b) => b.date.localeCompare(a.date));
   return {
     name: 'Savings activity',
-    headers: ['Date', 'Type', 'Amount', 'Source / Reason', 'Note', 'Recorded by'],
-    types: ['date', 'text', 'money', 'text', 'text', 'text'],
+    headers: ['Date', 'Type', 'Amount', 'Source / Reason', 'Note', 'Recorded by', ...(goals ? ['From goal'] : [])],
+    types: ['date', 'text', 'money', 'text', 'text', 'text', ...(goals ? (['text'] as const) : [])],
     rows: rows.map((r) => r.cells),
   };
 }
@@ -380,12 +383,12 @@ function aboutTab(group: { name: string; code: string }, expenseCount: number, o
 /** "18 Dec 2026" in India time (NFR7). */
 const dayLabel = (d: Date) => d.toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', year: 'numeric' });
 
-function savingsGoalsTab(goal: { name: string; target: number; targetMonth: string | null; updatedBy: { name: string } | null } | null): SheetTab {
+function savingsGoalsTab({ open, finished }: Goals): SheetTab {
   return {
     name: 'Savings goals',
-    headers: ['Name', 'Target', 'Target month', 'Last changed by'],
-    types: ['text', 'money', 'month', 'text'],
-    rows: goal ? [[goal.name, goal.target, goal.targetMonth, goal.updatedBy?.name ?? 'Former member']] : [],
+    headers: ['Name', 'Target', 'Target month', 'In this goal', 'Finished', 'Last changed by'],
+    types: ['text', 'money', 'month', 'money', 'date', 'text'],
+    rows: [...open, ...finished].map((g) => [g.name, g.target, g.targetMonth, g.saved, g.finishedOn, g.updatedBy?.name ?? 'Former member']),
   };
 }
 
@@ -440,12 +443,12 @@ function transfersTab(transfers: TransferRow[]): SheetTab {
 }
 
 /** v19.2 (R100 AC8): each month's regular payments as they were, newest month first — also of items deleted since. */
-function regularByMonthTab(entries: { month: string; name: string; amount: number; paidAt: Date | null; paidBy: { name: string } | null }[]): SheetTab {
+function regularByMonthTab(entries: { month: string; name: string; amount: number; paidAt: Date | null; paidBy: { name: string } | null; autoAt?: Date | null }[]): SheetTab {
   return {
     name: 'Regular by month',
     headers: ['Month', 'Name', 'Amount', 'Paid on', 'Marked paid by'],
     types: ['month', 'text', 'money', 'date', 'text'],
-    rows: entries.map((e) => [e.month, e.name, e.amount, e.paidAt ? todayIso(e.paidAt) : null, e.paidAt ? (e.paidBy?.name ?? 'Former member') : '']),
+    rows: entries.map((e) => [e.month, e.name, e.amount, e.paidAt ? todayIso(e.paidAt) : null, e.paidAt ? (e.paidBy?.name ?? (e.autoAt ? 'Automatic' : 'Former member')) : '']),
   };
 }
 
@@ -533,6 +536,8 @@ const KIND_LABELS: Record<NotificationKind, string> = {
   transfer: 'Transfer',
   expense: 'Expense in your name',
   card: 'Card',
+  savings: 'Savings goals',
+  auto: 'Automatic payment',
 };
 
 /** "21 Dec 2026, 9:00 am" in IST. */

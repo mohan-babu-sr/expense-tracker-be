@@ -15,6 +15,8 @@ export interface IRegularEntry {
   amount: number;
   paidAt: Date | null;
   paidBy: Types.ObjectId | null;
+  /** v26.2 (R126 AC12): when the daily run ticked it. It never does that twice, so unticking it stays. */
+  autoAt?: Date | null;
 }
 
 const regularEntrySchema = new Schema<IRegularEntry>(
@@ -26,6 +28,7 @@ const regularEntrySchema = new Schema<IRegularEntry>(
     amount: { type: Number, required: true, min: 0.01 },
     paidAt: { type: Date, default: null },
     paidBy: { type: Schema.Types.ObjectId, ref: 'User', default: null },
+    autoAt: { type: Date },
   },
   { collection: 'regularentries', timestamps: true, toJSON: toJsonOptions },
 );

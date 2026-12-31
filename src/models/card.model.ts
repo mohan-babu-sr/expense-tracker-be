@@ -7,6 +7,9 @@ import { HydratedDocument, Schema, Types, model } from 'mongoose';
 
 export const CARD_COLOURS = ['blue', 'brown', 'green', 'plum', 'black'] as const;
 export type CardColour = (typeof CARD_COLOURS)[number];
+/** v26.2 (R128): the ready ones; or any other as `#rrggbb`. Their values: the client's shared/utils/card-colours.ts. */
+export const CARD_SHADES = ['blue', 'teal', 'green', 'gold', 'orange', 'brown', 'red', 'plum', 'violet', 'silver', 'black'] as const;
+export const OWN_SHADE = /^#[0-9a-f]{6}$/;
 export const CARD_REMIND_DAYS = [0, 1, 3, 7] as const;
 export const CARDS_PER_MEMBER = 20;
 
@@ -15,7 +18,10 @@ export interface ICard {
   ownerId: Types.ObjectId;
   name: string;
   last4: string;
+  /** One of the first five: what an app from before v26.2 can show. The nearest to `shade`. */
   colour: CardColour;
+  /** v26.2 (R128): the colour itself; missing = `colour`. */
+  shade?: string;
   /** 1–31; a shorter month uses its last day. */
   billDay: number;
   payDay: number;
@@ -36,6 +42,7 @@ const cardSchema = new Schema<ICard>(
     name: { type: String, required: true, trim: true, maxlength: 30 },
     last4: { type: String, required: true, match: /^\d{4}$/ },
     colour: { type: String, enum: CARD_COLOURS, required: true },
+    shade: { type: String },
     billDay: { type: Number, required: true, min: 1, max: 31 },
     payDay: { type: Number, required: true, min: 1, max: 31 },
     remindDays: { type: Number, enum: CARD_REMIND_DAYS, default: 3 },

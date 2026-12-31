@@ -8,12 +8,13 @@ export type ChangeArea = (typeof CHANGE_AREAS)[number];
 export const CHANGE_TTL_SECONDS = 365 * 24 * 60 * 60;
 
 export type ChangeThing = 'limit' | 'budget' | 'transfer' | 'withdrawal' | 'income' | 'goal' | 'salary' | 'regular' | 'regularMonth' | 'upcoming' | 'expense' | 'trip';
-export type ChangeAction = 'set' | 'added' | 'changed' | 'removed' | 'deleted' | 'restored' | 'paid' | 'unpaid' | 'done' | 'reopened';
+export type ChangeAction = 'set' | 'added' | 'changed' | 'removed' | 'deleted' | 'restored' | 'paid' | 'unpaid' | 'done' | 'reopened' | 'finished';
 
 /** What a line is about; decides how its value is written (services/changes.ts). */
 export type LineKey =
   | 'amount' | 'date' | 'dueDate' | 'paidBy' | 'from' | 'to' | 'addedBy'
   | 'shop' | 'category' | 'payment' | 'note' | 'reason' | 'source' | 'name' | 'target' | 'targetMonth'
+  | 'saved' | 'goal' | 'auto'
   | 'labels' | 'refund' | 'firstDay' | 'lastDay'
   | 'every' | 'starts' | 'ends' | 'dueDay' | 'remind' | 'repeat' | 'outcome' | 'month';
 
@@ -33,7 +34,8 @@ export interface ChangeLine {
  */
 export interface IChange {
   groupId: Types.ObjectId;
-  byId: Types.ObjectId;
+  /** Missing: the daily run did it (v26.2, R126 AC13). */
+  byId?: Types.ObjectId;
   at: Date;
   area: ChangeArea;
   thing: ChangeThing;
@@ -53,7 +55,7 @@ export interface IChange {
 const changeSchema = new Schema<IChange>(
   {
     groupId: { type: Schema.Types.ObjectId, ref: 'Group', required: true },
-    byId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+    byId: { type: Schema.Types.ObjectId, ref: 'User' },
     at: { type: Date, required: true, default: () => new Date() },
     area: { type: String, enum: CHANGE_AREAS, required: true },
     thing: { type: String, required: true },

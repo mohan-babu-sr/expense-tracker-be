@@ -71,6 +71,7 @@ export async function regularItemsDue(groupId: Types.ObjectId, today: Date): Pro
       dueIso: toIsoDate(date),
       daysLeft: Math.round((date.getTime() - today.getTime()) / DAY_MS),
       detail: 'Regular payment',
+      ...(item.auto && !entry?.autoAt && { auto: 'will be ticked as paid that day' }),
       remindDays: item.remindDays ?? DEFAULT_REMIND_DAYS,
     }));
 }

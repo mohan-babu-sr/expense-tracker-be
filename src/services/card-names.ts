@@ -3,6 +3,7 @@ import { Card, type CardColour, type ICard } from '../models/card.model';
 import type { IExpense } from '../models/expense.model';
 import { User } from '../models/user.model';
 import { HttpError } from '../middleware/error-handler';
+import { shadeOf } from './card-colours';
 import { activeIn } from './members';
 
 /*
@@ -19,18 +20,20 @@ export interface CardOnExpense {
   owner: string | null;
   last4: string;
   colour: CardColour | null;
+  /** v26.2 (R128). */
+  shade: string | null;
   /** Can still be chosen for this expense's payer. */
   removed: boolean;
 }
 
-type CardRow = Pick<ICard, 'ownerId' | 'name' | 'last4' | 'colour' | 'removedAt'> & { _id: Types.ObjectId };
+type CardRow = Pick<ICard, 'ownerId' | 'name' | 'last4' | 'colour' | 'shade' | 'removedAt'> & { _id: Types.ObjectId };
 type Paid = Pick<IExpense, 'cardId' | 'userId'>;
 
 /** For these expenses, as `viewer` may see them. */
 export async function cardFor(viewer: Types.ObjectId, expenses: readonly Paid[]): Promise<(e: Paid) => CardOnExpense | null> {
   const ids = [...new Set(expenses.flatMap((e) => (e.cardId ? [String(e.cardId)] : [])))];
   if (!ids.length) return () => null;
-  const cards = await Card.find({ _id: { $in: ids } }, 'ownerId name last4 colour removedAt').lean<CardRow[]>();
+  const cards = await Card.find({ _id: { $in: ids } }, 'ownerId name last4 colour shade removedAt').lean<CardRow[]>();
   const owners = await User.find({ _id: { $in: cards.map((c) => c.ownerId) } }, 'name').lean<{ _id: Types.ObjectId; name: string }[]>();
   const byId = new Map(cards.map((c) => [String(c._id), c]));
   const nameOf = new Map(owners.map((u) => [String(u._id), u.name]));
@@ -38,8 +41,8 @@ export async function cardFor(viewer: Types.ObjectId, expenses: readonly Paid[])
     const card = e.cardId && byId.get(String(e.cardId));
     if (!card) return null;
     const base = { id: String(card._id), last4: card.last4, removed: !!card.removedAt };
-    if (card.ownerId.equals(viewer)) return { ...base, name: card.name, owner: null, colour: card.colour };
-    if (e.userId.equals(viewer)) return { ...base, name: null, owner: nameOf.get(String(card.ownerId)) ?? 'Former member', colour: null };
+    if (card.ownerId.equals(viewer)) return { ...base, name: card.name, owner: null, colour: card.colour, shade: shadeOf(card) };
+    if (e.userId.equals(viewer)) return { ...base, name: null, owner: nameOf.get(String(card.ownerId)) ?? 'Former member', colour: null, shade: null };
     return null;
   };
 }

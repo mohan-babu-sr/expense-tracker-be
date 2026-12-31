@@ -1,4 +1,14 @@
 import { Router } from 'express';
+import {
+  cheered,
+  createGoal,
+  deleteGoal,
+  deleteSavingsGoal,
+  putSavingsGoal,
+  reopenGoal,
+  setGoalAmounts,
+  updateGoal,
+} from '../controllers/goal.controller';
 import { getNote, putNote } from '../controllers/note.controller';
 import { getPlan, getSalaryStatus, setSalary, updateRegularEntry } from '../controllers/plan.controller';
 import {
@@ -11,16 +21,17 @@ import {
   createExtraIncome,
   createWithdrawal,
   deleteExtraIncome,
-  deleteSavingsGoal,
   deleteWithdrawal,
   getSavingsSummary,
-  putSavingsGoal,
 } from '../controllers/savings.controller';
 import { asyncHandler } from '../middleware/async-handler';
 import { objectIdParam } from '../middleware/object-id-param';
 import { validate } from '../middleware/validate';
 import {
   extraIncomeBodySchema,
+  goalAmountsBodySchema,
+  goalBodySchema,
+  newGoalBodySchema,
   planQuerySchema,
   salaryStatusQuerySchema,
   regularEntryBodySchema,
@@ -85,5 +96,13 @@ savingsRouter.post('/withdrawals', validate(withdrawalBodySchema), asyncHandler(
 savingsRouter.delete('/withdrawals/:id', asyncHandler(deleteWithdrawal));
 savingsRouter.post('/extra-income', validate(extraIncomeBodySchema), asyncHandler(createExtraIncome));
 savingsRouter.delete('/extra-income/:id', asyncHandler(deleteExtraIncome));
+// v26.2 (R127, design §83.5): several goals
+savingsRouter.post('/goals', validate(newGoalBodySchema), asyncHandler(createGoal));
+savingsRouter.put('/goals/amounts', validate(goalAmountsBodySchema), asyncHandler(setGoalAmounts));
+savingsRouter.put('/goals/:id', validate(goalBodySchema), asyncHandler(updateGoal));
+savingsRouter.delete('/goals/:id', asyncHandler(deleteGoal));
+savingsRouter.post('/goals/:id/reopen', asyncHandler(reopenGoal));
+savingsRouter.post('/goals/:id/cheered', asyncHandler(cheered));
+// Apps from before v26.2
 savingsRouter.put('/goal', validate(savingsGoalBodySchema), asyncHandler(putSavingsGoal)); // R37
 savingsRouter.delete('/goal', asyncHandler(deleteSavingsGoal));

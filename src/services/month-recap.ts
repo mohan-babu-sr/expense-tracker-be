@@ -6,9 +6,8 @@ import { forEachGroupWithDevices, mapLimit, SEND_AT_ONCE } from './batch';
 import { getBudgetStatuses, type BudgetStatuses } from './budget-status';
 import { countedIn, excludedCategoryOf, notCountedOnly } from './counted';
 import { MONTH_NAMES, addMonths, monthRange, todayIso } from './date-utils';
-import { SavingsGoal } from '../models/savings-goal.model';
+import { goalsNow, mainGoal } from './goals';
 import { limitBook } from './limits';
-import { getSavings } from './savings';
 import { FORMER_MEMBER } from './transfers';
 import { isPlanMonth, monthPlan, planStartOf, round2, spentByMonth } from './plan';
 import { sendOnce, type PushMessage } from './push';
@@ -123,14 +122,14 @@ export async function fullRecap(groupId: Types.ObjectId, month: string, { today,
   const prev = addMonths(month, -1);
   const isLatest = month === addMonths(today.slice(0, 7), -1);
   const excluded = await excludedCategoryOf(groupId);
-  const [rows, book, planStart, goalDoc] = await Promise.all([
+  const [rows, book, planStart, goal] = await Promise.all([
     Expense.aggregate<{ _id: { month: string; category: Types.ObjectId }; amount: number }>([
       { $match: countedIn(groupId, monthRange(prev).start, monthRange(month).end, excluded) },
       { $group: { _id: { month: { $dateToString: { format: '%Y-%m', date: '$date' } }, category: '$categoryId' }, amount: { $sum: '$amount' } } },
     ]),
     isLatest ? limitBook(groupId) : null,
     planStartOf(groupId),
-    isLatest ? SavingsGoal.findOne({ groupId }, 'name target').lean() : null,
+    isLatest ? goalsNow(groupId).then(mainGoal) : null,
   ]);
 
   const spentIn = new Map<string, { now: number; before: number }>();
@@ -158,7 +157,7 @@ export async function fullRecap(groupId: Types.ObjectId, month: string, { today,
     const free = biggestFirst.find(([id, c]) => docs.has(id) && !withBudget.has(id) && c.now >= recap.spent * IDEA_SHARE);
     if (recap.overBudget.length || recap.overMembers.length) idea = { kind: 'budgets' };
     else if (isOwner && free) idea = { kind: 'budget', category: { id: free[0], name: nameOf(free[0]) }, amount: round2(free[1].now) };
-    else if (!goalDoc && isPlanMonth(planStart, month)) idea = { kind: 'goal' };
+    else if (!goal && isPlanMonth(planStart, month)) idea = { kind: 'goal' };
   }
 
   return {
@@ -173,7 +172,7 @@ export async function fullRecap(groupId: Types.ObjectId, month: string, { today,
         : null,
     members,
     isLatest,
-    goal: goalDoc ? { name: goalDoc.name, target: goalDoc.target, saved: (await getSavings(groupId)).overall } : null,
+    goal: goal && { name: goal.name, target: goal.target, saved: goal.saved },
     idea,
   };
 }

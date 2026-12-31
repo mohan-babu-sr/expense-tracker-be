@@ -30,6 +30,8 @@ export interface WithdrawalView {
   amount: number;
   date: string;
   reason: string;
+  /** v26.2 (R127 AC4): the goal it came from. */
+  goalId: string | null;
   recordedBy: { id: string; name: string };
 }
 
@@ -79,6 +81,7 @@ export async function getSavings(groupId: Types.ObjectId): Promise<Savings> {
     amount: w.amount,
     date: toIsoDate(w.date),
     reason: w.reason,
+    goalId: w.goalId?.toString() ?? null,
     recordedBy: recordedBy(w.userId),
   }));
   const extraViews: ExtraIncomeView[] = extras.map((e) => ({

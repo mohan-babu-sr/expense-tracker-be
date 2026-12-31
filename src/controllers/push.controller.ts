@@ -1,6 +1,7 @@
 import type { Request, Response } from 'express';
 import { env } from '../config/env';
 import { runDaily } from '../services/upcoming-reminders';
+import { runGoalReminder } from '../services/goal-reminder';
 import { runMonthRecap } from '../services/month-recap';
 import { HttpError } from '../middleware/error-handler';
 import { MAX_PUSH_SUBSCRIPTIONS_PER_USER, PushSubscription } from '../models/push-subscription.model';
@@ -102,7 +103,7 @@ export async function daily(req: Request, res: Response): Promise<void> {
   if (dryRun) {
     const reminders = await runDaily({ dryRun, date });
     const recap = await runMonthRecap({ dryRun, date });
-    res.json({ ...reminders, recap });
+    res.json({ ...reminders, recap, goals: await runGoalReminder({ dryRun, date: date ?? todayIso() }) });
     return;
   }
   if (running) {
@@ -126,9 +127,10 @@ async function dailyInBackground(date: string): Promise<void> {
     const reminders = await runDaily({ date });
     // R32 (v10): the month recap rides on the same daily job — days 1–7 only, once per member per month.
     const recap = await runMonthRecap({ date });
-    console.log('[daily]', JSON.stringify({ ...reminders, recap }));
-    const sent = reminders.sent + recap.sent;
-    const failed = reminders.failed + recap.failed;
+    const goals = await runGoalReminder({ date }); // v26.2 (R127 AC9): days 1–3
+    console.log('[daily]', JSON.stringify({ ...reminders, recap, goals }));
+    const sent = reminders.sent + recap.sent + goals.sent;
+    const failed = reminders.failed + recap.failed + goals.failed;
     await finishRun(runId, failed > 0 ? 'problems' : 'done', { sent, failed, recap: recap.notified, ms: Date.now() - startedAt });
     // Every notification failed: most likely the push keys or the push services, not one old phone (design §43.3).
     if (failed > 0 && sent === 0) void alert('Daily run sent nothing', new Error(`${failed} notifications failed, none was sent`), 'daily run');

@@ -30,6 +30,9 @@ export const amountSchema = z
     message: 'Amount can have at most 2 decimals',
   });
 
+/** … or nothing. */
+export const zeroOrAmount = z.union([z.literal(0), amountSchema]);
+
 /**
  * Optional free text: trimmed, max length; `''` / `null` / missing all mean "no value".
  * Lets the Angular form send an empty input without special handling.

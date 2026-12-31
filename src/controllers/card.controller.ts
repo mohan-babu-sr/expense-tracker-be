@@ -5,6 +5,7 @@ import { HttpError } from '../middleware/error-handler';
 import { CARDS_PER_MEMBER, Card, CardBill, CardPayment, type CardDoc, type CardPaymentDoc, type ICard, type ICardPayment } from '../models/card.model';
 import { EXPENSE_POPULATE, Expense, fullPrice } from '../models/expense.model';
 import { tellClosed } from '../services/card-close';
+import { lookOf, shadeOf } from '../services/card-colours';
 import { cardsOf, closeDue, sumsOf, sumsOfOne } from '../services/card-bills';
 import { daysBetween, firstAfter, lastBefore, movedClosing, closingAfter, nextDay } from '../services/card-dates';
 import type { BillView, CardSums } from '../services/card-sums';
@@ -34,6 +35,7 @@ const cardFields = (c: ICard & { id?: string }) => ({
   name: c.name,
   last4: c.last4,
   colour: c.colour,
+  shade: shadeOf(c),
   billDay: c.billDay,
   payDay: c.payDay,
   remindDays: c.remindDays,
@@ -73,8 +75,8 @@ export async function cardChoices(req: Request, res: Response): Promise<void> {
   const closed = await CardBill.aggregate<{ _id: Types.ObjectId; on: Date }>([{ $match: { cardId: { $in: cards.map((c) => c._id) } } }, { $group: { _id: '$cardId', on: { $max: '$closesOn' } } }]);
   const lastOf = new Map(closed.map((b) => [String(b._id), nextDay(toIsoDate(b.on))]));
   res.json([
-    ...cards.map((c) => ({ id: c.id as string, name: c.name, owner: null, last4: c.last4, colour: c.colour, closesOn: toIsoDate(c.nextCloseOn), openFrom: lastOf.get(c.id as string) ?? null })),
-    ...shared.map((c) => ({ id: c.id, name: null, owner: c.owner, last4: c.last4, colour: null, closesOn: null, openFrom: null })),
+    ...cards.map((c) => ({ id: c.id as string, name: c.name, owner: null, last4: c.last4, colour: c.colour, shade: shadeOf(c), closesOn: toIsoDate(c.nextCloseOn), openFrom: lastOf.get(c.id as string) ?? null })),
+    ...shared.map((c) => ({ id: c.id, name: null, owner: c.owner, last4: c.last4, colour: null, shade: null, closesOn: null, openFrom: null })),
   ]);
 }
 
@@ -85,7 +87,7 @@ export async function cardsDue(req: Request, res: Response): Promise<void> {
   const due = cards.flatMap((c, i) => {
     const bill = sums[i]!.bills.at(-1);
     if (!bill || sums[i]!.left <= 0) return [];
-    return [{ id: c.id as string, name: c.name, last4: c.last4, colour: c.colour, dueOn: bill.dueOn, left: bill.left, paid: bill.paid }];
+    return [{ id: c.id as string, name: c.name, last4: c.last4, colour: c.colour, shade: shadeOf(c), dueOn: bill.dueOn, left: bill.left, paid: bill.paid }];
   });
   res.json(due.sort((a, b) => a.dueOn.localeCompare(b.dueOn)));
 }
@@ -179,7 +181,7 @@ export async function createCard(req: Request, res: Response): Promise<void> {
   const card = await saveOnce<ICard>(
     req,
     Card,
-    { ...body, groupId, ownerId: req.user!._id, nextCloseOn: parseIsoDate(closingAfter(closed, body.billDay)) },
+    { ...body, ...lookOf(body), groupId, ownerId: req.user!._id, nextCloseOn: parseIsoDate(closingAfter(closed, body.billDay)) },
     {
       ignore: ['nextCloseOn'],
       check: async () => {
@@ -220,7 +222,7 @@ export async function updateCard(req: Request, res: Response): Promise<void> {
   const card = await mine(req);
   const body = req.body as CardBody;
   const { closesOn } = await datesWith(card, body.billDay, body.payDay);
-  card.set({ ...body, nextCloseOn: parseIsoDate(closesOn) });
+  card.set({ ...body, ...lookOf(body, card), nextCloseOn: parseIsoDate(closesOn) });
   await card.save();
   await sendCard(res, card);
 }

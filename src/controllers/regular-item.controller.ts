@@ -4,7 +4,7 @@ import { groupIdOf } from '../middleware/auth';
 import { HttpError } from '../middleware/error-handler';
 import { RegularItem, type IRegularItem } from '../models/regular-item.model';
 import { changesOf, factsOf, logChange, remindText, withFacts, type Facts } from '../services/changes';
-import { currentMonth } from '../services/date-utils';
+import { currentMonth, parseIsoDate, todayIso } from '../services/date-utils';
 import { addMonths } from '../services/date-utils';
 import { ensureEntriesRange, nextDueMonth, planStartOf, syncCurrentEntry } from '../services/plan';
 import { round2 } from '../services/money';
@@ -27,8 +27,10 @@ const itemFacts = (i: IRegularItem): Facts => ({
   ends: i.endMonth,
   dueDay: i.dueDay ? String(i.dueDay) : undefined,
   remind: !i.dueDay ? undefined : remindText(i.remindDays),
+  auto: i.auto ? 'On' : 'Off',
   note: i.note,
 });
+const wholeFacts = (i: IRegularItem): Facts => ({ ...itemFacts(i), auto: i.auto ? 'On' : undefined });
 
 const fieldsOf = (b: RegularItemBody) => ({
   name: b.name,
@@ -40,6 +42,15 @@ const fieldsOf = (b: RegularItemBody) => ({
   ...(b.dueDay !== undefined && { dueDay: b.dueDay }),
   ...(b.remindDays !== undefined && { remindDays: b.remindDays }),
 });
+
+/** v26.2 (R126 AC12): on from today, only with a due day. Another day counts from today too, so no past one is ticked by surprise. */
+function setAuto(item: IRegularItem, auto: boolean | undefined, dayBefore?: number | null): void {
+  const was = !!item.auto;
+  if (auto !== undefined) item.auto = auto;
+  if (!item.dueDay) item.auto = false;
+  if (!item.auto) item.autoFrom = null;
+  else if (!was || item.dueDay !== dayBefore) item.autoFrom = parseIsoDate(todayIso());
+}
 
 async function findOr404(req: Request) {
   const id = req.params.id as string;
@@ -69,9 +80,11 @@ async function keepPast(item: InstanceType<typeof RegularItem>): Promise<void> {
  * closed months keep what they had.
  */
 export async function createRegularItem(req: Request, res: Response): Promise<void> {
-  const fields = { groupId: groupIdOf(req), ...fieldsOf(req.body as RegularItemBody), entriesFrom: currentMonth() };
-  const item = await saveOnce(req, RegularItem, fields, { ignore: ['entriesFrom'] }); // R103
-  await logChange(req, { id: item._id, area: 'regular', thing: 'regular', action: 'added', name: item.name, lines: factsOf(itemFacts(item)) });
+  const body = req.body as RegularItemBody;
+  const auto = !!body.auto && !!body.dueDay;
+  const fields = { groupId: groupIdOf(req), ...fieldsOf(body), auto, autoFrom: auto ? parseIsoDate(todayIso()) : null, entriesFrom: currentMonth() };
+  const item = await saveOnce(req, RegularItem, fields, { ignore: ['entriesFrom', 'autoFrom'] }); // R103
+  await logChange(req, { id: item._id, area: 'regular', thing: 'regular', action: 'added', name: item.name, lines: factsOf(wholeFacts(item)) });
   res.status(201).json(withNextDue(item));
 }
 
@@ -81,7 +94,9 @@ export async function updateRegularItem(req: Request, res: Response): Promise<vo
   const was = itemFacts(item);
   const before = { amount: item.amount, schedule: `${item.startMonth}/${item.every}/${item.endMonth}` };
   await keepPast(item);
+  const dayBefore = item.dueDay;
   item.set(fieldsOf(req.body as RegularItemBody));
+  setAuto(item, (req.body as RegularItemBody).auto, dayBefore);
   // A new schedule never reaches back into closed months (R18 AC5 v13.3).
   if (`${item.startMonth}/${item.every}/${item.endMonth}` !== before.schedule) {
     const now = currentMonth();
@@ -101,6 +116,6 @@ export async function deleteRegularItem(req: Request, res: Response): Promise<vo
   item.deletedAt = new Date();
   await item.save();
   await syncCurrentEntry(item);
-  await logChange(req, { area: 'regular', thing: 'regular', action: 'deleted', name: item.name, lines: factsOf(itemFacts(item)) });
+  await logChange(req, { area: 'regular', thing: 'regular', action: 'deleted', name: item.name, lines: factsOf(wholeFacts(item)) });
   res.status(204).end();
 }

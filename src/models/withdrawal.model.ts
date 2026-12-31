@@ -9,6 +9,8 @@ export interface IWithdrawal {
   /** Calendar date at UTC midnight (same convention as expenses); not in the future. */
   date: Date;
   reason: string;
+  /** v26.2 (R127 AC4): the goal it was taken from; null = money not in a goal. */
+  goalId: Types.ObjectId | null;
   /** Who recorded it. */
   userId: Types.ObjectId;
 }
@@ -19,6 +21,7 @@ const withdrawalSchema = new Schema<IWithdrawal>(
     amount: { type: Number, required: true, min: 0.01 },
     date: { type: Date, required: true },
     reason: { type: String, required: true, trim: true, maxlength: 100 },
+    goalId: { type: Schema.Types.ObjectId, ref: 'SavingsGoal', default: null },
     userId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
   },
   {
